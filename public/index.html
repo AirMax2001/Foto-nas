@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111318">
+  <title>Foto NAS</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <aside id="sidebar" class="sidebar">
+    <div class="brand">
+      <button id="collapse-sidebar" class="icon-button" title="Comprimi menu" aria-label="Comprimi menu">☰</button>
+      <span class="brand-name">Foto NAS</span>
+    </div>
+    <label class="library-label" for="library-select">Libreria attiva</label>
+    <select id="library-select" class="select"></select>
+    <nav class="nav">
+      <button data-view="photos" class="nav-item">Foto</button>
+      <button data-view="folders" class="nav-item">Cartelle</button>
+      <button data-view="settings" class="nav-item">Impostazioni → Librerie</button>
+    </nav>
+    <section id="folder-tree-section" class="folder-tree-section hidden">
+      <div class="section-title">Cartelle</div>
+      <div id="folder-tree" class="folder-tree"></div>
+    </section>
+  </aside>
+
+  <main class="app-shell">
+    <header class="topbar">
+      <div>
+        <h1 id="page-title">Foto</h1>
+        <p id="page-subtitle"></p>
+      </div>
+      <div class="top-actions">
+        <label id="recursive-control" class="check-control hidden">
+          <input id="recursive-toggle" type="checkbox" checked>
+          Includi sottocartelle
+        </label>
+        <button id="refresh-button" class="button">Aggiorna</button>
+      </div>
+    </header>
+    <div id="error-banner" class="error-banner hidden" role="alert"></div>
+    <section id="content" class="content"></section>
+  </main>
+
+  <dialog id="viewer" class="viewer">
+    <div class="viewer-top">
+      <span id="viewer-title"></span>
+      <div class="viewer-actions">
+        <button id="viewer-rotate" class="icon-button" title="Ruota">↻</button>
+        <button id="viewer-fullscreen" class="icon-button" title="Fullscreen">⛶</button>
+        <button id="viewer-close" class="icon-button" title="Chiudi">×</button>
+      </div>
+    </div>
+    <div id="viewer-stage" class="viewer-stage">
+      <button id="viewer-prev" class="viewer-nav viewer-prev" title="Precedente">‹</button>
+      <div id="viewer-media" class="viewer-media"></div>
+      <button id="viewer-next" class="viewer-nav viewer-next" title="Successivo">›</button>
+    </div>
+    <div class="viewer-help">Rotella: zoom · trascina: pan · R: ruota · ← →: media · Esc: chiudi</div>
+  </dialog>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

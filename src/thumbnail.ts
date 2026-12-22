@@ -1,0 +1,106 @@
+import { mkdir, rename, stat } from 'node:fs/promises';
+import { join } from 'node:path';
+import { spawn } from 'node:child_process';
+import sharp from 'sharp';
+import type { MediaType } from './types.js';
+
+export interface ThumbnailGenerator {
+  generate(id: number, sourcePath: string, type: MediaType): Promise<string>;
+  exists(id: number): Promise<boolean>;
+  getPath(id: number): string;
+  delete(id: number): Promise<void>;
+}
+
+export class SharpThumbnailGenerator implements ThumbnailGenerator {
+  constructor(private readonly cacheDir: string) {}
+
+  async generate(id: number, sourcePath: string, type: MediaType): Promise<string> {
+    await mkdir(this.cacheDir, { recursive: true });
+    const finalPath = this.getPath(id);
+    const tempPath = join(this.cacheDir, `.thumb-${id}-${process.pid}-${Date.now()}.tmp`);
+    try {
+      if (type === 'photo') {
+        await sharp(sourcePath)
+          .rotate()
+          .resize({ width: 480, height: 480, fit: 'inside', withoutEnlargement: true })
+          .webp({ quality: 72 })
+          .toFile(tempPath);
+      } else {
+        const frame = await extractVideoFrame(sourcePath);
+        await sharp(frame)
+          .rotate()
+          .resize({ width: 480, height: 480, fit: 'inside', withoutEnlargement: true })
+          .webp({ quality: 72 })
+          .toFile(tempPath);
+      }
+      await rename(tempPath, finalPath);
+      return finalPath;
+    } catch (error) {
+      await removeIfPresent(tempPath);
+      throw error;
+    }
+  }
+
+  async exists(id: number): Promise<boolean> {
+    try {
+      const info = await stat(this.getPath(id));
+      return info.isFile();
+    } catch (error) {
+      if (isNodeError(error) && error.code === 'ENOENT') return false;
+      throw error;
+    }
+  }
+
+  getPath(id: number): string {
+    return join(this.cacheDir, `${id}.webp`);
+  }
+
+  async delete(id: number): Promise<void> {
+    await removeIfPresent(this.getPath(id));
+  }
+}
+
+async function extractVideoFrame(sourcePath: string): Promise<Buffer> {
+  return new Promise((resolvePromise, reject) => {
+    const child = spawn('ffmpeg', [
+      '-ss', '1',
+      '-i', sourcePath,
+      '-frames:v', '1',
+      '-vf', 'scale=min(480,iw):-2',
+      '-f', 'image2pipe',
+      '-vcodec', 'mjpeg',
+      '-',
+    ], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const chunks: Buffer[] = [];
+    let stderr = '';
+    child.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
+    child.stderr.on('data', (chunk: Buffer) => {
+      stderr += chunk.toString();
+    });
+    child.on('error', reject);
+    child.on('close', (code) => {
+      if (code !== 0) {
+        reject(new Error(`ffmpeg failed (${code}): ${stderr.slice(-500)}`));
+        return;
+      }
+      if (chunks.length === 0) {
+        reject(new Error('ffmpeg produced no frame'));
+        return;
+      }
+      resolvePromise(Buffer.concat(chunks));
+    });
+  });
+}
+
+async function removeIfPresent(path: string): Promise<void> {
+  try {
+    await stat(path);
+    await import('node:fs/promises').then(({ unlink }) => unlink(path));
+  } catch (error) {
+    if (!isNodeError(error) || error.code !== 'ENOENT') throw error;
+  }
+}
+
+function isNodeError(error: unknown): error is NodeJS.ErrnoException {
+  return error instanceof Error && 'code' in error;
+}
