@@ -40,6 +40,14 @@
         <button id="refresh-button" class="button">Aggiorna</button>
       </div>
     </header>
+    <section id="scan-progress" class="scan-progress hidden" aria-live="polite">
+      <div class="scan-progress-head">
+        <strong id="scan-progress-title">Scansione</strong>
+        <span id="scan-progress-percent">0%</span>
+      </div>
+      <progress id="scan-progress-bar" max="100" value="0"></progress>
+      <div id="scan-progress-details" class="scan-progress-details"></div>
+    </section>
     <div id="error-banner" class="error-banner hidden" role="alert"></div>
     <section id="content" class="content"></section>
   </main>

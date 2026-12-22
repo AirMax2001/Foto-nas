@@ -11,8 +11,13 @@ import type { ThumbnailGenerator } from './thumbnail.js';
 import type { MediaItem, MediaUpsert } from './types.js';
 
 export interface Scanner {
-  scheduleScan(libraryId: number, delayMs: number): Promise<void>;
+  scheduleScan(libraryId: number, delayMs: number): Promise<number>;
   scanLibrary(libraryId: number): Promise<void>;
+}
+
+interface MediaTask {
+  internalPath: string;
+  type: 'photo' | 'video';
 }
 
 export class IncrementalScanner implements Scanner {
@@ -26,7 +31,7 @@ export class IncrementalScanner implements Scanner {
     private readonly config: AppConfig,
   ) {}
 
-  async scheduleScan(libraryId: number, delayMs: number): Promise<void> {
+  async scheduleScan(libraryId: number, delayMs: number): Promise<number> {
     const library = this.repository.getLibrary(libraryId);
     if (!library) throw new Error(`Library ${libraryId} not found`);
     const existingTimer = this.timers.get(libraryId);
@@ -37,6 +42,7 @@ export class IncrementalScanner implements Scanner {
       this.enqueue(libraryId, run.id);
     }, delayMs);
     this.timers.set(libraryId, timer);
+    return run.id;
   }
 
   async scanLibrary(libraryId: number): Promise<void> {
@@ -54,60 +60,88 @@ export class IncrementalScanner implements Scanner {
 
   private async run(libraryId: number, runId: number): Promise<void> {
     this.repository.markScanRunRunning(runId);
+    const startedAt = Date.now();
     const library = this.repository.getLibrary(libraryId);
     if (!library) {
-      this.repository.updateScanRun(runId, 'failed', 0, 0, 'Library no longer exists');
+      this.repository.finishScanRun(runId, 'failed', 0, 0, 'Library no longer exists', 0);
       return;
     }
     const seenMedia = new Set<string>();
     const seenDirectories = new Set<string>();
     const errors: string[] = [];
-    let found = 0;
+    const tasks: MediaTask[] = [];
     let indexed = 0;
     try {
       for (const configuredPath of library.paths) {
         const validated = await this.validator.validateLibraryPath(configuredPath);
         seenDirectories.add(validated);
         this.repository.upsertDirectory(libraryId, validated, basename(validated) || validated);
-        const result = await this.scanDirectory(
+        await this.discoverDirectory(
           libraryId,
           validated,
           seenMedia,
           seenDirectories,
           errors,
           0,
+          tasks,
         );
-        found += result.found;
-        indexed += result.indexed;
+      }
+      const found = tasks.length;
+      this.repository.updateScanProgress(runId, 0, found, 0, null);
+      for (let index = 0; index < tasks.length; index += 1) {
+        const task = tasks[index];
+        if (!task) continue;
+        try {
+          const result = await this.indexFile(libraryId, task.internalPath, task.type);
+          if (result.error) errors.push(`${task.internalPath}: ${result.error}`);
+          if (result.indexed) indexed += 1;
+        } catch (error) {
+          errors.push(`${task.internalPath}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+        const processed = index + 1;
+        const elapsedMs = Date.now() - startedAt;
+        const etaMs = processed > 0
+          ? Math.round(elapsedMs / processed * (found - processed))
+          : null;
+        this.repository.updateScanProgress(runId, processed, found, elapsedMs, etaMs);
       }
       this.repository.deleteStaleMedia(libraryId, seenMedia);
       this.repository.deleteStaleDirectories(libraryId, seenDirectories);
       const error = errors.length > 0 ? errors.slice(0, 20).join('\n') : null;
-      this.repository.updateScanRun(
+      this.repository.finishScanRun(
         runId,
         error ? 'completed_with_errors' : 'completed',
         found,
         indexed,
         error,
+        Date.now() - startedAt,
       );
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      this.repository.updateScanRun(runId, 'failed', found, indexed, message);
+      this.repository.finishScanRun(
+        runId,
+        'failed',
+        tasks.length,
+        indexed,
+        message,
+        Date.now() - startedAt,
+      );
       throw error;
     }
   }
 
-  private async scanDirectory(
+  private async discoverDirectory(
     libraryId: number,
     internalPath: string,
     seenMedia: Set<string>,
     seenDirectories: Set<string>,
     errors: string[],
     depth: number,
-  ): Promise<{ found: number; indexed: number }> {
+    tasks: MediaTask[],
+  ): Promise<void> {
     if (depth > this.config.maxScanDepth) {
       errors.push(`Maximum depth exceeded at ${internalPath}`);
-      return { found: 0, indexed: 0 };
+      return;
     }
     const fullPath = await this.validator.resolveInternalPath(internalPath);
     let entries: Dirent[];
@@ -115,10 +149,8 @@ export class IncrementalScanner implements Scanner {
       entries = await readdir(fullPath, { withFileTypes: true });
     } catch (error) {
       errors.push(`${internalPath}: ${error instanceof Error ? error.message : String(error)}`);
-      return { found: 0, indexed: 0 };
+      return;
     }
-    let found = 0;
-    let indexed = 0;
     for (const entry of entries) {
       if (entry.isSymbolicLink()) continue;
       const childInternal = posix.join(internalPath, entry.name);
@@ -129,34 +161,25 @@ export class IncrementalScanner implements Scanner {
           if (!childInfo.isDirectory()) continue;
           seenDirectories.add(childInternal);
           this.repository.upsertDirectory(libraryId, childInternal, entry.name);
-          const childResult = await this.scanDirectory(
+          await this.discoverDirectory(
             libraryId,
             childInternal,
             seenMedia,
             seenDirectories,
             errors,
             depth + 1,
+            tasks,
           );
-          found += childResult.found;
-          indexed += childResult.indexed;
         } catch (error) {
           errors.push(`${childInternal}: ${error instanceof Error ? error.message : String(error)}`);
         }
       } else if (entry.isFile()) {
         const type = mediaTypeForPath(childInternal);
         if (!type) continue;
-        found += 1;
-        try {
-          seenMedia.add(childInternal);
-          const result = await this.indexFile(libraryId, childInternal, type);
-          if (result.error) errors.push(`${childInternal}: ${result.error}`);
-          if (result.indexed) indexed += 1;
-        } catch (error) {
-          errors.push(`${childInternal}: ${error instanceof Error ? error.message : String(error)}`);
-        }
+        seenMedia.add(childInternal);
+        tasks.push({ internalPath: childInternal, type });
       }
     }
-    return { found, indexed };
   }
 
   private async indexFile(

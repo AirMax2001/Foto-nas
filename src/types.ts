@@ -49,6 +49,12 @@ export interface ScanRun {
   error: string | null;
   found: number;
   indexed: number;
+  processed: number;
+  total: number;
+  percent: number;
+  elapsedMs: number;
+  etaMs: number | null;
+  updatedAt: string;
 }
 
 export interface MediaUpsert {

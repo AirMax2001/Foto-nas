@@ -63,6 +63,7 @@ export class SqliteDatabase {
         mtime_ms REAL NOT NULL,
         hash TEXT NOT NULL,
         exif_at TEXT,
+        sort_at TEXT,
         width INTEGER,
         height INTEGER,
         thumb_path TEXT,
@@ -90,10 +91,40 @@ export class SqliteDatabase {
         finished_at TEXT,
         error TEXT,
         found INTEGER NOT NULL DEFAULT 0,
-        indexed_count INTEGER NOT NULL DEFAULT 0
+        indexed_count INTEGER NOT NULL DEFAULT 0,
+        processed INTEGER NOT NULL DEFAULT 0,
+        total INTEGER NOT NULL DEFAULT 0,
+        percent INTEGER NOT NULL DEFAULT 0,
+        elapsed_ms INTEGER NOT NULL DEFAULT 0,
+        eta_ms INTEGER,
+        updated_at TEXT
       );
       CREATE INDEX IF NOT EXISTS idx_scan_runs_library ON scan_runs(library_id, id DESC);
     `);
+    this.ensureColumn('media', 'sort_at', 'TEXT');
+    this.ensureColumn('scan_runs', 'processed', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureColumn('scan_runs', 'total', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureColumn('scan_runs', 'percent', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureColumn('scan_runs', 'elapsed_ms', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureColumn('scan_runs', 'eta_ms', 'INTEGER');
+    this.ensureColumn('scan_runs', 'updated_at', 'TEXT');
+    this.connection.exec(`
+      UPDATE media SET sort_at = COALESCE(
+        exif_at,
+        strftime('%Y-%m-%dT%H:%M:%fZ', mtime_ms / 1000, 'unixepoch')
+      )
+      WHERE sort_at IS NULL;
+      UPDATE scan_runs SET updated_at = COALESCE(updated_at, started_at)
+      WHERE updated_at IS NULL;
+      CREATE INDEX IF NOT EXISTS idx_media_library_sort ON media(library_id, sort_at DESC, path);
+    `);
+  }
+
+  private ensureColumn(table: string, column: string, definition: string): void {
+    const columns = this.connection.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+    if (!columns.some((entry) => entry.name === column)) {
+      this.connection.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    }
   }
 }
 
@@ -237,8 +268,7 @@ export class SqliteRepository {
       SELECT m.*, l.name AS library_name
       FROM media m JOIN libraries l ON l.id = m.library_id
       ${where}
-      ORDER BY COALESCE(m.exif_at, datetime(m.mtime_ms / 1000, 'unixepoch')) DESC,
-               m.path COLLATE NOCASE
+      ORDER BY m.sort_at DESC, m.path COLLATE NOCASE
       LIMIT ? OFFSET ?
     `).all(...params, limit, offset) as MediaRow[];
     return { items: rows.map(toMediaItem), total: countRow.count };
@@ -268,10 +298,11 @@ export class SqliteRepository {
     ).get(item.libraryId, item.path) as { id: number } | undefined;
     if (existing) {
       this.db.connection.prepare(`
-        UPDATE media SET type=?, mime=?, size=?, mtime_ms=?, hash=?, exif_at=?, width=?,
+        UPDATE media SET type=?, mime=?, size=?, mtime_ms=?, hash=?, exif_at=?, sort_at=?, width=?,
                          height=?, thumb_path=?, error=?, updated_at=? WHERE id=?
       `).run(
         item.type, item.mime, item.size, item.mtimeMs, item.hash, item.exifAt,
+        item.exifAt ?? new Date(item.mtimeMs).toISOString(),
         item.width, item.height, item.thumbPath, item.error, now, existing.id,
       );
       return this.getMediaById(existing.id)!;
@@ -279,11 +310,12 @@ export class SqliteRepository {
     const result = this.db.connection.prepare(`
       INSERT INTO media (
         library_id, path, type, mime, size, mtime_ms, hash, exif_at, width, height,
-        thumb_path, error, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        thumb_path, error, sort_at, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       item.libraryId, item.path, item.type, item.mime, item.size, item.mtimeMs, item.hash,
-      item.exifAt, item.width, item.height, item.thumbPath, item.error, now, now,
+      item.exifAt, item.width, item.height, item.thumbPath, item.error,
+      item.exifAt ?? new Date(item.mtimeMs).toISOString(), now, now,
     );
     return this.getMediaById(Number(result.lastInsertRowid))!;
   }
@@ -320,22 +352,61 @@ export class SqliteRepository {
   createScanRun(libraryId: number, status: 'scheduled' | 'running'): ScanRun {
     const now = new Date().toISOString();
     const result = this.db.connection.prepare(`
-      INSERT INTO scan_runs (library_id, status, started_at) VALUES (?, ?, ?)
-    `).run(libraryId, status, now);
+      INSERT INTO scan_runs (
+        library_id, status, started_at, processed, total, percent, elapsed_ms, eta_ms, updated_at
+      ) VALUES (?, ?, ?, 0, 0, 0, 0, NULL, ?)
+    `).run(libraryId, status, now, now);
     return this.getScanRun(Number(result.lastInsertRowid))!;
   }
 
   markScanRunRunning(id: number): void {
+    const now = new Date().toISOString();
     this.db.connection.prepare(
-      'UPDATE scan_runs SET status=? WHERE id=?',
-    ).run('running', id);
+      'UPDATE scan_runs SET status=?, started_at=?, updated_at=? WHERE id=?',
+    ).run('running', now, now, id);
+  }
+
+  updateScanProgress(
+    id: number,
+    processed: number,
+    total: number,
+    elapsedMs: number,
+    etaMs: number | null,
+  ): void {
+    const percent = total > 0 ? Math.min(100, Math.floor(processed * 100 / total)) : 0;
+    const now = new Date().toISOString();
+    this.db.connection.prepare(`
+      UPDATE scan_runs SET processed=?, total=?, percent=?, elapsed_ms=?, eta_ms=?, updated_at=? WHERE id=?
+    `).run(processed, total, percent, elapsedMs, etaMs, now, id);
   }
 
   updateScanRun(id: number, status: string, found: number, indexed: number, error: string | null): void {
     const now = new Date().toISOString();
     this.db.connection.prepare(`
-      UPDATE scan_runs SET status=?, finished_at=?, error=?, found=?, indexed_count=? WHERE id=?
-    `).run(status, now, error, found, indexed, id);
+      UPDATE scan_runs SET status=?, finished_at=?, error=?, found=?, indexed_count=?,
+                           processed=?, total=?, percent=100, elapsed_ms=?, eta_ms=0, updated_at=? WHERE id=?
+    `).run(status, now, error, found, indexed, found, found, 0, now, id);
+  }
+
+  finishScanRun(
+    id: number,
+    status: string,
+    found: number,
+    indexed: number,
+    error: string | null,
+    elapsedMs: number,
+  ): void {
+    const now = new Date().toISOString();
+    this.db.connection.prepare(`
+      UPDATE scan_runs SET status=?, finished_at=?, error=?, found=?, indexed_count=?,
+                           processed=?, total=?, percent=100, elapsed_ms=?, eta_ms=0, updated_at=? WHERE id=?
+    `).run(status, now, error, found, indexed, found, found, elapsedMs, now, id);
+  }
+
+  updateMediaThumbnail(id: number, thumbPath: string | null, error: string | null): void {
+    this.db.connection.prepare(
+      'UPDATE media SET thumb_path=?, error=?, updated_at=? WHERE id=?',
+    ).run(thumbPath, error, new Date().toISOString(), id);
   }
 
   getScanRun(id: number): ScanRun | null {
@@ -415,6 +486,12 @@ interface ScanRunRow {
   error: string | null;
   found: number;
   indexed_count: number;
+  processed: number;
+  total: number;
+  percent: number;
+  elapsed_ms: number;
+  eta_ms: number | null;
+  updated_at: string;
 }
 
 function toMediaItem(row: MediaRow): MediaItem {
@@ -448,5 +525,11 @@ function toScanRun(row: ScanRunRow): ScanRun {
     error: row.error,
     found: row.found,
     indexed: row.indexed_count,
+    processed: row.processed,
+    total: row.total,
+    percent: row.percent,
+    elapsedMs: row.elapsed_ms,
+    etaMs: row.eta_ms,
+    updatedAt: row.updated_at,
   };
 }

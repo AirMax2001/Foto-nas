@@ -37,18 +37,23 @@ export class SharpThumbnailGenerator implements ThumbnailGenerator {
       return finalPath;
     } catch (error) {
       await removeIfPresent(tempPath);
-      throw error;
+      throw new ThumbnailGenerationError(sourcePath, type, error);
     }
   }
 
   async exists(id: number): Promise<boolean> {
     try {
       const info = await stat(this.getPath(id));
-      return info.isFile();
+      if (!info.isFile()) return false;
+      const metadata = await sharp(this.getPath(id)).metadata();
+      return metadata.format === 'webp';
     } catch (error) {
       if (isNodeError(error) && error.code === 'ENOENT') return false;
+      if (isNodeError(error) && (error.code === 'EACCES' || error.code === 'EPERM')) throw error;
+      if (error instanceof Error) return false;
       throw error;
     }
+
   }
 
   getPath(id: number): string {
@@ -57,6 +62,14 @@ export class SharpThumbnailGenerator implements ThumbnailGenerator {
 
   async delete(id: number): Promise<void> {
     await removeIfPresent(this.getPath(id));
+  }
+
+}
+
+export class ThumbnailGenerationError extends Error {
+  constructor(sourcePath: string, type: MediaType, cause: unknown) {
+    const detail = cause instanceof Error ? cause.message : String(cause);
+    super(`Thumbnail generation failed (${type}) for ${sourcePath}: ${detail}`, { cause });
   }
 }
 

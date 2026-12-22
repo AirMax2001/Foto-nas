@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import Fastify from 'fastify';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { registerRoutes, type RouteDependencies } from '../src/routes.js';
 
 test('scan accepts empty JSON body and {}', async () => {
@@ -11,9 +14,21 @@ test('scan accepts empty JSON body and {}', async () => {
       getLibrary(id: number) {
         return id === 1 ? { id: 1 } : null;
       },
+      getLatestScanRun(id: number) {
+        return id === 1 ? {
+          id: 7,
+          libraryId: 1,
+          status: 'running',
+          processed: 4,
+          total: 10,
+          percent: 40,
+          elapsedMs: 5000,
+          etaMs: 7500,
+        } : null;
+      },
     },
     scanner: {
-      async scheduleScan() {},
+      async scheduleScan() { return 7; },
     },
     validator: {},
     thumbnails: {},
@@ -45,7 +60,75 @@ test('scan accepts empty JSON body and {}', async () => {
       payload: '{',
     });
     assert.equal(invalid.statusCode, 400);
+
+    const status = await app.inject({
+      method: 'GET',
+      url: '/api/libraries/1/scan/status',
+    });
+    assert.equal(status.statusCode, 200);
+    assert.equal(status.json().percent, 40);
   } finally {
     await app.close();
+  }
+});
+
+test('thumbnail endpoint generates on demand and sends ETag', async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'foto-nas-route-'));
+  const sourcePath = join(temp, 'source.jpg');
+  const cachePath = join(temp, '1.webp');
+  await writeFile(sourcePath, 'source');
+  const media = {
+    id: 1,
+    libraryId: 1,
+    libraryName: 'test',
+    path: '/test/source.jpg',
+    type: 'photo',
+    mime: 'image/jpeg',
+    thumbPath: null,
+  };
+  const app = Fastify();
+  const deps = {
+    db: { ping() {} },
+    repository: {
+      getMediaById() { return media; },
+      updateMediaThumbnail(id: number, thumbPath: string, error: string | null) {
+        assert.equal(id, 1);
+        assert.equal(error, null);
+        media.thumbPath = thumbPath;
+      },
+    },
+    scanner: {},
+    validator: {
+      async resolveInternalPath() { return sourcePath; },
+    },
+    thumbnails: {
+      async generate() {
+        await writeFile(cachePath, 'webp');
+        return cachePath;
+      },
+      async exists() { return true; },
+    },
+    config: {},
+  } as unknown as RouteDependencies;
+  registerRoutes(app, deps);
+
+  try {
+    const first = await app.inject({
+      method: 'GET',
+      url: '/api/media/1/thumbnail',
+    });
+    assert.equal(first.statusCode, 200);
+    assert.equal(first.headers['content-type'], 'image/webp');
+    assert.equal(typeof first.headers.etag, 'string');
+
+    const second = await app.inject({
+      method: 'GET',
+      url: '/api/media/1/thumbnail',
+      headers: { 'if-none-match': first.headers.etag },
+    });
+    assert.equal(second.statusCode, 304);
+  } finally {
+    await app.close();
+    await rm(temp, { recursive: true, force: true });
   }
 });

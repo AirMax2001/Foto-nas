@@ -77,8 +77,16 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDependencies): v
 
   app.post<{ Params: { id: string } }>('/api/libraries/:id/scan', async (request, reply) => {
     const id = parseId(request.params.id);
-    await deps.scanner.scheduleScan(id, deps.config.scanDebounceMs);
-    return reply.code(202).send({ scheduled: true });
+    const runId = await deps.scanner.scheduleScan(id, deps.config.scanDebounceMs);
+    return reply.code(202).send({ scheduled: true, runId });
+  });
+
+  app.get<{ Params: { id: string } }>('/api/libraries/:id/scan/status', async (request) => {
+    const id = parseId(request.params.id);
+    if (!deps.repository.getLibrary(id)) throw new NotFoundError('Library not found');
+    const run = deps.repository.getLatestScanRun(id);
+    if (!run) throw new NotFoundError('No scan run found');
+    return run;
   });
 
   app.get<{ Params: { id: string } }>('/api/libraries/:id/folders', async (request) => {
@@ -122,12 +130,50 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDependencies): v
   app.get<{ Params: { id: string } }>('/api/media/:id/thumbnail', async (request, reply) => {
     const media = deps.repository.getMediaById(parseId(request.params.id));
     if (!media) throw new NotFoundError('Media not found');
-    if (!media.thumbPath) throw new NotFoundError('Thumbnail unavailable');
-    const info = await stat(media.thumbPath);
-    if (!info.isFile()) throw new NotFoundError('Thumbnail unavailable');
+    let thumbPath = media.thumbPath;
+    let info;
+    try {
+      info = thumbPath ? await stat(thumbPath) : null;
+    } catch (error) {
+      if (!isNodeError(error) || error.code !== 'ENOENT') {
+        app.log.error({ err: error, mediaId: media.id, path: media.path }, 'Thumbnail cache read failed');
+      }
+      info = null;
+    }
+    if (info?.isFile()) {
+      try {
+        if (!await deps.thumbnails.exists(media.id)) info = null;
+      } catch (error) {
+        app.log.error({ err: error, mediaId: media.id, path: media.path }, 'Thumbnail validation failed');
+        info = null;
+      }
+    }
+    if (!info?.isFile()) {
+      try {
+        const sourcePath = await deps.validator.resolveInternalPath(media.path);
+        thumbPath = await deps.thumbnails.generate(media.id, sourcePath, media.type);
+        deps.repository.updateMediaThumbnail(media.id, thumbPath, null);
+        info = await stat(thumbPath);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        app.log.error({ err: error, mediaId: media.id, path: media.path }, 'Thumbnail generation failed');
+        deps.repository.updateMediaThumbnail(media.id, null, message);
+        return reply.code(404).send({ error: 'Thumbnail unavailable' });
+      }
+    }
+    if (!info?.isFile()) {
+      return reply.code(404).send({ error: 'Thumbnail unavailable' });
+    }
+    const etag = `"${Math.trunc(info.mtimeMs)}-${info.size}"`;
     reply.header('Content-Type', 'image/webp');
-    reply.header('Cache-Control', 'public, max-age=86400');
-    return reply.send(createReadStream(media.thumbPath));
+    reply.header('Cache-Control', 'public, max-age=86400, immutable');
+    reply.header('ETag', etag);
+    reply.header('Last-Modified', info.mtime.toUTCString());
+    reply.header('Content-Length', info.size);
+    if (request.headers['if-none-match'] === etag) {
+      return reply.code(304).send();
+    }
+    return reply.send(createReadStream(thumbPath!));
   });
 
   app.get<{ Params: { id: string } }>('/api/media/:id/original', async (request, reply) => {
@@ -182,6 +228,10 @@ function parseId(value: string): number {
   const id = Number(value);
   if (!Number.isInteger(id) || id < 1) throw new BadRequestError('Invalid id');
   return id;
+}
+
+function isNodeError(error: unknown): error is NodeJS.ErrnoException {
+  return error instanceof Error && 'code' in error;
 }
 
 function parseNonNegative(value: string, name: string): number {

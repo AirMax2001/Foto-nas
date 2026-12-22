@@ -14,6 +14,10 @@ const state = {
   viewerRotation: 0,
   viewerPanX: 0,
   viewerPanY: 0,
+  collapsedDates: new Set(),
+  scanPollTimer: null,
+  activeScanLibraryId: null,
+  loadingMore: false,
 };
 
 const elements = {
@@ -30,6 +34,11 @@ const elements = {
   viewer: document.querySelector('#viewer'),
   viewerTitle: document.querySelector('#viewer-title'),
   viewerMedia: document.querySelector('#viewer-media'),
+  scanProgress: document.querySelector('#scan-progress'),
+  scanProgressTitle: document.querySelector('#scan-progress-title'),
+  scanProgressPercent: document.querySelector('#scan-progress-percent'),
+  scanProgressBar: document.querySelector('#scan-progress-bar'),
+  scanProgressDetails: document.querySelector('#scan-progress-details'),
 };
 
 function readInitialState() {
@@ -44,6 +53,7 @@ function readInitialState() {
   state.libraryId = params.get('library') || saved.libraryId || 'all';
   state.folder = params.get('folder') || saved.folder || null;
   state.recursive = params.get('recursive') !== 'false' && saved.recursive !== false;
+  state.collapsedDates = new Set(Array.isArray(saved.collapsedDates) ? saved.collapsedDates : []);
   if (!['photos', 'folders', 'settings'].includes(state.view)) state.view = 'photos';
 }
 
@@ -58,6 +68,7 @@ function syncUrl(replace = false) {
     libraryId: state.libraryId,
     folder: state.folder,
     recursive: state.recursive,
+    collapsedDates: [...state.collapsedDates],
   }));
   const url = `${location.pathname}?${params.toString()}`;
   history[replace ? 'replaceState' : 'pushState']({}, '', url);
@@ -133,6 +144,7 @@ function setView(view) {
 async function loadView() {
   clearError();
   renderSidebar();
+  syncScanProgress();
   elements.recursiveControl.classList.toggle('hidden', state.view !== 'folders');
   if (state.view === 'photos') {
     elements.pageTitle.textContent = 'Foto';
@@ -167,7 +179,9 @@ async function loadMedia() {
 }
 
 async function loadMore() {
+  if (state.loadingMore) return;
   if (state.offset > 0 && state.offset >= state.total) return;
+  state.loadingMore = true;
   const params = new URLSearchParams({
     libraryId: state.libraryId,
     offset: String(state.offset),
@@ -183,6 +197,8 @@ async function loadMore() {
     renderGrid();
   } catch (error) {
     showError(error);
+  } finally {
+    state.loadingMore = false;
   }
 }
 
@@ -203,15 +219,24 @@ function renderGrid() {
   content.className = 'grid-content';
   viewport.append(content);
   elements.content.append(viewport);
-  state.grid = new VirtualGrid(viewport, content, state.mediaItems, () => loadMore());
+  state.grid = new VirtualGrid(
+    viewport,
+    content,
+    state.mediaItems,
+    () => loadMore(),
+    state.collapsedDates,
+    (key) => toggleDateGroup(key),
+  );
 }
 
 class VirtualGrid {
-  constructor(viewport, content, items, loadMore) {
+  constructor(viewport, content, items, loadMore, collapsedDates, toggleDate) {
     this.viewport = viewport;
     this.content = content;
     this.items = items;
     this.loadMore = loadMore;
+    this.collapsedDates = collapsedDates;
+    this.toggleDate = toggleDate;
     this.layout = [];
     this.resizeObserver = new ResizeObserver(() => this.rebuild());
     this.resizeObserver.observe(viewport);
@@ -235,13 +260,38 @@ class VirtualGrid {
     for (const item of this.items) {
       const date = item.exifAt || new Date(item.mtimeMs).toISOString();
       const label = new Date(date).toLocaleDateString('it-IT', { year: 'numeric', month: 'long', day: 'numeric' });
-      if (!groups.has(label)) groups.set(label, []);
-      groups.get(label).push(item);
+      const key = new Date(date).toISOString().slice(0, 10);
+      if (!groups.has(key)) groups.set(key, { label, items: [] });
+      groups.get(key).items.push(item);
     }
     let top = 0;
     this.layout = [];
-    for (const [label, groupItems] of groups) {
-      this.layout.push({ type: 'header', top, bottom: top + 40, label });
+    const closedGroups = [...groups.entries()].filter(([key]) => this.collapsedDates.has(key));
+    const openGroups = [...groups.entries()].filter(([key]) => !this.collapsedDates.has(key));
+    const closedCardWidth = Math.min(220, width);
+    const closedGap = 10;
+    const closedColumns = Math.max(1, Math.floor((width + closedGap) / (closedCardWidth + closedGap)));
+    closedGroups.forEach(([key, group], index) => {
+      const column = index % closedColumns;
+      const row = Math.floor(index / closedColumns);
+      this.layout.push({
+        type: 'closed',
+        key,
+        label: group.label,
+        count: group.items.length,
+        top: row * 54,
+        bottom: row * 54 + 44,
+        left: column * (closedCardWidth + closedGap),
+        width: closedCardWidth,
+        height: 44,
+      });
+    });
+    if (closedGroups.length > 0) {
+      top = Math.ceil(closedGroups.length / closedColumns) * 54;
+    }
+    for (const [key, group] of openGroups) {
+      const groupItems = group.items;
+      this.layout.push({ type: 'header', key, top, bottom: top + 40, label: group.label });
       top += 40;
       groupItems.forEach((item, index) => {
         const column = index % columns;
@@ -269,10 +319,24 @@ class VirtualGrid {
     this.content.replaceChildren();
     for (const entry of visible) {
       if (entry.type === 'header') {
-        const header = document.createElement('div');
+        const header = document.createElement('button');
         header.className = 'date-header';
         header.style.top = `${entry.top}px`;
-        header.textContent = entry.label;
+        header.style.width = '100%';
+        header.setAttribute('aria-expanded', 'true');
+        header.textContent = `▾ ${entry.label}`;
+        header.addEventListener('click', () => this.toggleDate(entry.key));
+        this.content.append(header);
+      } else if (entry.type === 'closed') {
+        const header = document.createElement('button');
+        header.className = 'date-header closed';
+        header.style.top = `${entry.top}px`;
+        header.style.left = `${entry.left}px`;
+        header.style.width = `${entry.width}px`;
+        header.style.height = `${entry.height}px`;
+        header.setAttribute('aria-expanded', 'false');
+        header.textContent = `▸ ${entry.label} (${entry.count})`;
+        header.addEventListener('click', () => this.toggleDate(entry.key));
         this.content.append(header);
       } else {
         const card = createMediaCard(entry.item);
@@ -282,8 +346,23 @@ class VirtualGrid {
         card.style.height = `${entry.height}px`;
         this.content.append(card);
       }
+
     }
   }
+}
+
+function toggleDateGroup(key) {
+  if (state.collapsedDates.has(key)) state.collapsedDates.delete(key);
+  else state.collapsedDates.add(key);
+  let saved = {};
+  try {
+    saved = JSON.parse(localStorage.getItem('foto-nas-state') || '{}');
+  } catch {
+    saved = {};
+  }
+  saved.collapsedDates = [...state.collapsedDates];
+  localStorage.setItem('foto-nas-state', JSON.stringify(saved));
+  state.grid?.rebuild();
 }
 
 function createMediaCard(item) {
@@ -295,14 +374,12 @@ function createMediaCard(item) {
   fallback.className = 'fallback';
   fallback.textContent = item.type === 'video' ? '▶ Video' : 'Media';
   card.append(fallback);
-  if (item.thumbPath) {
-    const image = document.createElement('img');
-    image.loading = 'lazy';
-    image.alt = item.path;
-    image.src = `/api/media/${item.id}/thumbnail`;
-    image.addEventListener('error', () => image.remove());
-    card.prepend(image);
-  }
+  const image = document.createElement('img');
+  image.loading = 'lazy';
+  image.alt = item.path;
+  image.src = `/api/media/${item.id}/thumbnail`;
+  image.addEventListener('error', () => image.remove());
+  card.prepend(image);
   if (item.type === 'video') {
     const badge = document.createElement('span');
     badge.className = 'video-badge';
@@ -466,11 +543,70 @@ function resetLibraryForm() {
 async function scanLibrary(id) {
   try {
     await api(`/api/libraries/${id}/scan`, { method: 'POST' });
-    showError(new Error('Scansione pianificata. Aggiorna tra pochi secondi.'));
-    setTimeout(() => renderSettings(), 1800);
+    startScanProgressPolling(id);
   } catch (error) {
     showError(error);
   }
+}
+
+function startScanProgressPolling(libraryId) {
+  if (state.scanPollTimer) clearTimeout(state.scanPollTimer);
+  state.activeScanLibraryId = libraryId;
+  pollScanProgress();
+}
+
+async function pollScanProgress() {
+  if (state.activeScanLibraryId === null) return;
+  try {
+    const run = await api(`/api/libraries/${state.activeScanLibraryId}/scan/status`);
+    updateScanProgress(run);
+    if (run.status === 'scheduled' || run.status === 'running') {
+      state.scanPollTimer = setTimeout(pollScanProgress, 1000);
+    } else {
+      state.scanPollTimer = null;
+      if (state.view === 'settings') await renderSettings();
+    }
+  } catch (error) {
+    showError(error);
+    state.scanPollTimer = null;
+  }
+}
+
+async function syncScanProgress() {
+  if (state.libraryId === 'all') {
+    elements.scanProgress.classList.add('hidden');
+    return;
+  }
+  const libraryId = Number(state.libraryId);
+  if (!Number.isInteger(libraryId)) return;
+  try {
+    const run = await api(`/api/libraries/${libraryId}/scan/status`);
+    updateScanProgress(run);
+  } catch (error) {
+    if (error instanceof Error && error.message !== 'No scan run found') showError(error);
+  }
+}
+
+function updateScanProgress(run) {
+  elements.scanProgress.classList.remove('hidden');
+  const library = state.libraries.find((item) => item.id === run.libraryId);
+  elements.scanProgressTitle.textContent = `Scansione ${library?.name || ''}`.trim();
+  elements.scanProgressPercent.textContent = `${run.percent}%`;
+  elements.scanProgressBar.value = run.percent;
+  const count = run.total > 0 ? `${run.processed}/${run.total} elaborati` : 'Preparazione elenco';
+  const elapsed = `Trascorso ${formatDuration(run.elapsedMs)}`;
+  const eta = run.status === 'scheduled' || run.status === 'running'
+    ? run.etaMs === null ? 'ETA in calcolo' : `Mancano ${formatDuration(run.etaMs)}`
+    : `Completata in ${formatDuration(run.elapsedMs)}`;
+  elements.scanProgressDetails.textContent = `${count} · ${elapsed} · ${eta}`;
+}
+
+function formatDuration(milliseconds) {
+  const seconds = Math.max(0, Math.round(milliseconds / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  const remaining = seconds % 60;
+  return `${minutes}m ${remaining}s`;
 }
 
 async function deleteLibrary(id) {

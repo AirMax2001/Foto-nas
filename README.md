@@ -176,11 +176,16 @@ I path sono relativi alla `MEDIA_ROOT` interna. Nel compose `MEDIA_ROOT=/nas` e 
 - `DELETE /api/libraries/:id`
 - `POST /api/libraries/:id/scan`
 - `GET /api/libraries/:id/folders`
+- `GET /api/libraries/:id/scan/status` (percentuale, conteggi, elapsed, ETA)
 - `GET /api/folders`
 - `GET /api/media?libraryId=&folder=&recursive=&offset=&limit=`
 - `GET /api/media/:id`
 - `GET /api/media/:id/thumbnail`
 - `GET /api/media/:id/original` (Range per video)
+
+La pagina `Foto`/`Cartelle` mostra gruppi per data collassabili. I gruppi chiusi vengono
+disposti in orizzontale; lo stato viene mantenuto nel browser. Il frontend carica media in
+pagine da 80 elementi e virtualizza la griglia. Le preview hanno cache HTTP ed ETag.
 
 ## Aggiornamento
 
