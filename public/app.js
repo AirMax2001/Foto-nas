@@ -401,11 +401,17 @@ function createMediaCard(item) {
 }
 
 async function loadFolders() {
-  const path = state.libraryId === 'all' ? '/api/folders' : `/api/libraries/${state.libraryId}/folders`;
+  const params = new URLSearchParams({ recursive: String(state.recursive) });
+  const path = state.libraryId === 'all'
+    ? `/api/folders?${params.toString()}`
+    : `/api/libraries/${state.libraryId}/folders?${params.toString()}`;
   try {
     const directories = await api(path);
     renderFolderTree(directories);
-    if (!directories.some((directory) => directory.path === state.folder) && directories.length > 0) {
+    if (directories.length === 0) {
+      state.folder = null;
+      syncUrl();
+    } else if (!directories.some((directory) => directory.path === state.folder)) {
       state.folder = directories[0].path;
       syncUrl();
     }
@@ -417,12 +423,22 @@ async function loadFolders() {
 
 function renderFolderTree(directories) {
   elements.folderTree.innerHTML = '';
+  const visibleDirectories = directories.filter((directory) =>
+    (directory.recursiveCount ?? directory.count ?? 0) > 0,
+  );
+  if (visibleDirectories.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'folder-empty';
+    empty.textContent = 'Nessuna cartella con media.';
+    elements.folderTree.append(empty);
+    return;
+  }
   const nodes = new Map();
   const roots = [];
-  for (const directory of directories) {
+  for (const directory of visibleDirectories) {
     nodes.set(directory.path, { ...directory, children: [] });
   }
-  for (const directory of directories) {
+  for (const directory of visibleDirectories) {
     const node = nodes.get(directory.path);
     const parentPath = directory.path.includes('/') ? directory.path.slice(0, directory.path.lastIndexOf('/')) : '';
     const parent = nodes.get(parentPath);
@@ -440,7 +456,7 @@ function renderFolderTree(directories) {
       state.folder = node.path;
       syncUrl();
       loadMedia();
-      renderFolderTree(directories);
+      renderFolderTree(visibleDirectories);
     });
     wrapper.append(button);
     for (const child of node.children) appendNode(child, wrapper);
@@ -726,7 +742,8 @@ elements.librarySelect.addEventListener('change', () => {
 elements.recursiveToggle.addEventListener('change', () => {
   state.recursive = elements.recursiveToggle.checked;
   syncUrl();
-  loadMedia();
+  if (state.view === 'folders') loadFolders();
+  else loadMedia();
 });
 document.querySelector('#refresh-button').addEventListener('click', loadView);
 document.querySelector('#collapse-sidebar').addEventListener('click', () => {

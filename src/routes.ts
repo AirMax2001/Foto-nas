@@ -89,13 +89,38 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDependencies): v
     return run;
   });
 
-  app.get<{ Params: { id: string } }>('/api/libraries/:id/folders', async (request) => {
+  app.get<{
+    Params: { id: string };
+    Querystring: { folder?: string; recursive?: string };
+  }>('/api/libraries/:id/folders', async (request) => {
     const id = parseId(request.params.id);
     if (!deps.repository.getLibrary(id)) throw new NotFoundError('Library not found');
-    return deps.repository.getDirectories(id);
+    const folder = request.query.folder
+      ? deps.validator.normalizeInternalPath(request.query.folder)
+      : null;
+    const recursive = request.query.recursive !== 'false';
+    return deps.repository.getDirectories(id, folder, recursive);
   });
 
-  app.get('/api/folders', async () => deps.repository.getDirectories(null));
+  app.get<{
+    Querystring: {
+      libraryId?: string;
+      folder?: string;
+      recursive?: string;
+    };
+  }>('/api/folders', async (request) => {
+    const libraryId = request.query.libraryId && request.query.libraryId !== 'all'
+      ? parseId(request.query.libraryId)
+      : null;
+    if (libraryId !== null && !deps.repository.getLibrary(libraryId)) {
+      throw new NotFoundError('Library not found');
+    }
+    const folder = request.query.folder
+      ? deps.validator.normalizeInternalPath(request.query.folder)
+      : null;
+    const recursive = request.query.recursive !== 'false';
+    return deps.repository.getDirectories(libraryId, folder, recursive);
+  });
 
   app.get<{
     Querystring: {

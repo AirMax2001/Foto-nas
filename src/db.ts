@@ -274,13 +274,60 @@ export class SqliteRepository {
     return { items: rows.map(toMediaItem), total: countRow.count };
   }
 
-  getDirectories(libraryId: number | null): DirectoryItem[] {
-    const query = libraryId === null
-      ? `SELECT d.*, l.name AS library_name, (SELECT COUNT(*) FROM media m WHERE m.library_id=d.library_id AND m.path LIKE d.path || '/%') AS count FROM directories d JOIN libraries l ON l.id=d.library_id ORDER BY d.path`
-      : `SELECT d.*, l.name AS library_name, (SELECT COUNT(*) FROM media m WHERE m.library_id=d.library_id AND m.path LIKE d.path || '/%') AS count FROM directories d JOIN libraries l ON l.id=d.library_id WHERE d.library_id=? ORDER BY d.path`;
-    const rows = (libraryId === null
-      ? this.db.connection.prepare(query).all()
-      : this.db.connection.prepare(query).all(libraryId)) as DirectoryRow[];
+  getDirectories(
+    libraryId: number | null,
+    folder: string | null = null,
+    recursive = true,
+  ): DirectoryItem[] {
+    const conditions: string[] = [];
+    const params: Array<number | string> = [];
+    if (libraryId !== null) {
+      conditions.push('d.library_id=?');
+      params.push(libraryId);
+    }
+    if (folder !== null) {
+      if (folder === '/') {
+        conditions.push("(d.path='/' OR substr(d.path, 1, 1)='/')");
+      } else {
+        conditions.push('(d.path=? OR substr(d.path, 1, length(?)+1)=? || ?)');
+        params.push(folder, folder, folder, '/');
+      }
+    }
+    const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    params.push(recursive ? 1 : 0, recursive ? 1 : 0);
+    const query = `
+      WITH directory_counts AS (
+        SELECT d.id, d.library_id, d.path, d.name, l.name AS library_name,
+          (
+            SELECT COUNT(*) FROM media m
+            WHERE m.library_id=d.library_id
+              AND (
+                (d.path='/' AND substr(m.path, 1, 1)='/' AND instr(substr(m.path, 2), '/')=0)
+                OR (
+                  d.path!='/' AND substr(m.path, 1, length(d.path)+1)=d.path || '/'
+                  AND instr(substr(m.path, length(d.path)+2), '/')=0
+                )
+              )
+          ) AS direct_count,
+          (
+            SELECT COUNT(*) FROM media m
+            WHERE m.library_id=d.library_id
+              AND (
+                (d.path='/' AND substr(m.path, 1, 1)='/')
+                OR (d.path!='/' AND substr(m.path, 1, length(d.path)+1)=d.path || '/')
+              )
+          ) AS recursive_count
+        FROM directories d
+        JOIN libraries l ON l.id=d.library_id
+        ${where}
+      )
+      SELECT *,
+        CASE WHEN ?=1 THEN recursive_count ELSE direct_count END AS count
+      FROM directory_counts
+      WHERE CASE WHEN ?=1 THEN recursive_count ELSE direct_count END > 0
+      ORDER BY path
+    `;
+    const rows = this.db.connection.prepare(query).all(...params) as DirectoryRow[];
     return rows.map((row) => ({
       id: row.id,
       libraryId: row.library_id,
@@ -288,6 +335,8 @@ export class SqliteRepository {
       path: row.path,
       name: row.name,
       count: row.count,
+      directCount: row.direct_count,
+      recursiveCount: row.recursive_count,
     }));
   }
 
@@ -475,6 +524,8 @@ interface DirectoryRow {
   path: string;
   name: string;
   count: number;
+  direct_count: number;
+  recursive_count: number;
 }
 
 interface ScanRunRow {

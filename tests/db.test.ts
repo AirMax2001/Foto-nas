@@ -89,3 +89,67 @@ test('scan progress is persisted and returned', async () => {
     await rm(temp, { recursive: true, force: true });
   }
 });
+
+test('directory listing excludes empty and non-media directories', async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'foto-nas-db-folders-'));
+  const dbPath = join(temp, 'gallery.db');
+  let db: SqliteDatabase | null = null;
+  try {
+    db = await SqliteDatabase.create(dbPath);
+    const repository = new SqliteRepository(db);
+    const library = repository.createLibrary('test', ['/test']);
+    const otherLibrary = repository.createLibrary('other', ['/other']);
+
+    for (const path of ['/test/empty', '/test/only-txt', '/test/only-zip', '/test/parent', '/test/parent/photo']) {
+      repository.upsertDirectory(library.id, path, path.split('/').pop() ?? path);
+    }
+    repository.upsertDirectory(otherLibrary.id, '/other', 'other');
+    repository.upsertMedia({
+      libraryId: library.id,
+      path: '/test/parent/photo/a.jpg',
+      type: 'photo',
+      mime: 'image/jpeg',
+      size: 10,
+      mtimeMs: 1000,
+      hash: 'hash',
+      exifAt: null,
+      width: 10,
+      height: 10,
+      thumbPath: null,
+      error: null,
+    });
+    repository.upsertMedia({
+      libraryId: otherLibrary.id,
+      path: '/other/b.jpg',
+      type: 'photo',
+      mime: 'image/jpeg',
+      size: 10,
+      mtimeMs: 1000,
+      hash: 'hash2',
+      exifAt: null,
+      width: 10,
+      height: 10,
+      thumbPath: null,
+      error: null,
+    });
+
+    const directories = repository.getDirectories(library.id);
+    assert.deepEqual(
+      directories.map((directory) => directory.path),
+      ['/test/parent', '/test/parent/photo'],
+    );
+    assert.equal(directories[0]?.directCount, 0);
+    assert.equal(directories[0]?.recursiveCount, 1);
+    assert.equal(directories[1]?.directCount, 1);
+    assert.equal(directories[1]?.recursiveCount, 1);
+
+    const directOnly = repository.getDirectories(library.id, null, false);
+    assert.deepEqual(directOnly.map((directory) => directory.path), ['/test/parent/photo']);
+
+    const other = repository.getDirectories(otherLibrary.id);
+    assert.deepEqual(other.map((directory) => directory.path), ['/other']);
+  } finally {
+    db?.close();
+    await rm(temp, { recursive: true, force: true });
+  }
+});

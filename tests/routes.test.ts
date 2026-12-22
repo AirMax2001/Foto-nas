@@ -8,6 +8,7 @@ import { registerRoutes, type RouteDependencies } from '../src/routes.js';
 
 test('scan accepts empty JSON body and {}', async () => {
   const app = Fastify();
+  let folderArgs: Array<number | string | boolean | null> = [];
   const deps = {
     db: { ping() {} },
     repository: {
@@ -26,11 +27,17 @@ test('scan accepts empty JSON body and {}', async () => {
           etaMs: 7500,
         } : null;
       },
+      getDirectories(...args: Array<number | string | boolean | null>) {
+        folderArgs = args;
+        return [];
+      },
     },
     scanner: {
       async scheduleScan() { return 7; },
     },
-    validator: {},
+    validator: {
+      normalizeInternalPath(value: string) { return value; },
+    },
     thumbnails: {},
     config: { scanDebounceMs: 0 },
   } as unknown as RouteDependencies;
@@ -67,6 +74,13 @@ test('scan accepts empty JSON body and {}', async () => {
     });
     assert.equal(status.statusCode, 200);
     assert.equal(status.json().percent, 40);
+
+    const folders = await app.inject({
+      method: 'GET',
+      url: '/api/libraries/1/folders?folder=/test&recursive=false',
+    });
+    assert.equal(folders.statusCode, 200);
+    assert.deepEqual(folderArgs, [1, '/test', false]);
   } finally {
     await app.close();
   }

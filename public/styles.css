@@ -44,6 +44,7 @@ button { cursor: pointer; }
 .folder-tree-section { margin-top: 20px; border-top: 1px solid var(--border); padding-top: 15px; }
 .section-title { color: var(--muted); font-size: 12px; text-transform: uppercase; margin-bottom: 8px; }
 .folder-tree { font-size: 13px; }
+.folder-empty { color: var(--muted); font-size: 12px; padding: 8px; }
 .folder-node { margin-left: 12px; }
 .folder-button {
   display: block; width: 100%; padding: 6px 8px; border: 0; background: transparent;

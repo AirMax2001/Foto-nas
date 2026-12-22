@@ -38,6 +38,8 @@ export interface DirectoryItem {
   path: string;
   name: string;
   count: number;
+  directCount: number;
+  recursiveCount: number;
 }
 
 export interface ScanRun {
