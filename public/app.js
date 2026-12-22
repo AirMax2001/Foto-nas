@@ -21,6 +21,8 @@ const state = {
   scanRun: null,
   scanStartedAt: null,
   loadingMore: false,
+  loadingMoreSeq: null,
+  navigationSeq: 0,
 };
 
 const elements = {
@@ -107,9 +109,10 @@ function clearError() {
   elements.errorBanner.textContent = '';
 }
 
-async function loadLibraries() {
+async function loadLibraries(seq = state.navigationSeq) {
   try {
     state.libraries = await api('/api/libraries');
+    if (seq !== state.navigationSeq) return;
     if (state.libraryId !== 'all' && !state.libraries.some((item) => String(item.id) === state.libraryId)) {
       state.libraryId = 'all';
     }
@@ -138,29 +141,34 @@ function renderSidebar() {
   elements.folderTreeSection.classList.toggle('hidden', state.view !== 'folders');
 }
 
-function setView(view) {
+async function navigateTo(view, opts = {}) {
+  if (!['photos', 'folders', 'settings'].includes(view)) return;
+  state.navigationSeq += 1;
+  const seq = state.navigationSeq;
   state.view = view;
-  syncUrl();
-  loadView();
+  if (opts.history !== false) syncUrl(opts.replace === true);
+  renderSidebar();
+  await loadView(seq);
 }
 
-async function loadView() {
+async function loadView(seq = state.navigationSeq) {
+  if (seq !== state.navigationSeq) return;
   clearError();
   renderSidebar();
-  syncScanProgress();
+  syncScanProgress(seq);
   elements.recursiveControl.classList.toggle('hidden', state.view !== 'folders');
   if (state.view === 'photos') {
     elements.pageTitle.textContent = 'Foto';
     elements.pageSubtitle.textContent = 'Foto e video della libreria attiva';
-    await loadMedia();
+    await loadMedia(seq);
   } else if (state.view === 'folders') {
     elements.pageTitle.textContent = 'Cartelle';
     elements.pageSubtitle.textContent = 'Esplora le directory della libreria attiva';
-    await loadFolders();
+    await loadFolders(seq);
   } else {
     elements.pageTitle.textContent = 'Impostazioni';
     elements.pageSubtitle.textContent = 'Gestione librerie e scansioni';
-    await renderSettings();
+    await renderSettings(seq);
   }
 }
 
@@ -169,7 +177,8 @@ function selectedLibraryName() {
   return state.libraries.find((item) => String(item.id) === state.libraryId)?.name || 'Libreria';
 }
 
-async function loadMedia() {
+async function loadMedia(seq = state.navigationSeq) {
+  if (seq !== state.navigationSeq) return;
   if (state.grid) {
     state.grid.resizeObserver.disconnect();
   }
@@ -178,13 +187,15 @@ async function loadMedia() {
   state.total = 0;
   state.grid = null;
   elements.content.innerHTML = '<div class="empty">Caricamento…</div>';
-  await loadMore();
+  await loadMore(seq);
 }
 
-async function loadMore() {
-  if (state.loadingMore) return;
+async function loadMore(seq = state.navigationSeq) {
+  if (seq !== state.navigationSeq) return;
+  if (state.loadingMore && state.loadingMoreSeq === seq) return;
   if (state.offset > 0 && state.offset >= state.total) return;
   state.loadingMore = true;
+  state.loadingMoreSeq = seq;
   const params = new URLSearchParams({
     libraryId: state.libraryId,
     offset: String(state.offset),
@@ -194,6 +205,7 @@ async function loadMore() {
   if (state.view === 'folders' && state.folder) params.set('folder', state.folder);
   try {
     const result = await api(`/api/media?${params.toString()}`);
+    if (seq !== state.navigationSeq) return;
     state.total = result.total;
     state.mediaItems.push(...result.items);
     state.offset += result.items.length;
@@ -201,7 +213,10 @@ async function loadMore() {
   } catch (error) {
     showError(error);
   } finally {
-    state.loadingMore = false;
+    if (state.loadingMoreSeq === seq) {
+      state.loadingMore = false;
+      state.loadingMoreSeq = null;
+    }
   }
 }
 
@@ -226,7 +241,7 @@ function renderGrid() {
     viewport,
     content,
     state.mediaItems,
-    () => loadMore(),
+    () => loadMore(state.navigationSeq),
     state.collapsedDates,
     (key) => toggleDateGroup(key),
   );
@@ -403,13 +418,14 @@ function createMediaCard(item) {
   return card;
 }
 
-async function loadFolders() {
+async function loadFolders(seq = state.navigationSeq) {
   const params = new URLSearchParams({ recursive: String(state.recursive) });
   const path = state.libraryId === 'all'
     ? `/api/folders?${params.toString()}`
     : `/api/libraries/${state.libraryId}/folders?${params.toString()}`;
   try {
     const directories = await api(path);
+    if (seq !== state.navigationSeq) return;
     renderFolderTree(directories);
     if (directories.length === 0) {
       state.folder = null;
@@ -418,7 +434,7 @@ async function loadFolders() {
       state.folder = directories[0].path;
       syncUrl();
     }
-    await loadMedia();
+    await loadMedia(seq);
   } catch (error) {
     showError(error);
   }
@@ -457,9 +473,7 @@ function renderFolderTree(directories) {
     button.classList.toggle('active', state.folder === node.path);
     button.addEventListener('click', () => {
       state.folder = node.path;
-      syncUrl();
-      loadMedia();
-      renderFolderTree(visibleDirectories);
+      navigateTo(state.view);
     });
     wrapper.append(button);
     for (const child of node.children) appendNode(child, wrapper);
@@ -468,8 +482,9 @@ function renderFolderTree(directories) {
   for (const root of roots) appendNode(root, elements.folderTree);
 }
 
-async function renderSettings() {
-  await loadLibraries();
+async function renderSettings(seq = state.navigationSeq) {
+  await loadLibraries(seq);
+  if (seq !== state.navigationSeq) return;
   elements.content.innerHTML = '';
   const settings = document.createElement('div');
   settings.className = 'settings';
@@ -591,7 +606,8 @@ async function pollScanProgress() {
   }
 }
 
-async function syncScanProgress() {
+async function syncScanProgress(seq = state.navigationSeq) {
+  if (seq !== state.navigationSeq) return;
   if (state.libraryId === 'all') {
     stopScanProgressPolling();
     elements.scanProgress.classList.add('hidden');
@@ -601,6 +617,7 @@ async function syncScanProgress() {
   if (!Number.isInteger(libraryId)) return;
   try {
     const run = await api(`/api/libraries/${libraryId}/scan/status`);
+    if (seq !== state.navigationSeq) return;
     updateScanProgress(run);
     if (run.status === 'scheduled' || run.status === 'running') {
       startScanProgressPolling(libraryId);
@@ -608,6 +625,7 @@ async function syncScanProgress() {
       stopScanProgressPolling();
     }
   } catch (error) {
+    if (seq !== state.navigationSeq) return;
     if (error instanceof Error && error.message === 'No scan run found') {
       stopScanProgressPolling();
       elements.scanProgress.classList.add('hidden');
@@ -781,21 +799,18 @@ function escapeHtml(value) {
 }
 
 document.querySelectorAll('.nav-item').forEach((button) => {
-  button.addEventListener('click', () => setView(button.dataset.view));
+  button.addEventListener('click', () => navigateTo(button.dataset.view));
 });
 elements.librarySelect.addEventListener('change', () => {
   state.libraryId = elements.librarySelect.value;
   state.folder = null;
-  syncUrl();
-  loadView();
+  navigateTo(state.view);
 });
 elements.recursiveToggle.addEventListener('change', () => {
   state.recursive = elements.recursiveToggle.checked;
-  syncUrl();
-  if (state.view === 'folders') loadFolders();
-  else loadMedia();
+  navigateTo(state.view);
 });
-document.querySelector('#refresh-button').addEventListener('click', loadView);
+document.querySelector('#refresh-button').addEventListener('click', () => navigateTo(state.view, { history: false }));
 document.querySelector('#collapse-sidebar').addEventListener('click', () => {
   document.body.classList.toggle('sidebar-collapsed');
   localStorage.setItem('foto-nas-sidebar', document.body.classList.contains('sidebar-collapsed') ? 'collapsed' : 'expanded');
@@ -814,10 +829,10 @@ document.querySelector('#viewer-fullscreen').addEventListener('click', () => {
 document.addEventListener('keydown', handleViewerKey);
 window.addEventListener('popstate', () => {
   readInitialState();
-  loadView();
+  navigateTo(state.view, { history: false });
 });
 
 readInitialState();
 if (localStorage.getItem('foto-nas-sidebar') === 'collapsed') document.body.classList.add('sidebar-collapsed');
 await loadLibraries();
-await loadView();
+await navigateTo(state.view, { history: false });
