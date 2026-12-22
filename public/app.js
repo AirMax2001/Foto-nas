@@ -16,7 +16,10 @@ const state = {
   viewerPanY: 0,
   collapsedDates: new Set(),
   scanPollTimer: null,
+  scanTickerTimer: null,
   activeScanLibraryId: null,
+  scanRun: null,
+  scanStartedAt: null,
   loadingMore: false,
 };
 
@@ -566,7 +569,7 @@ async function scanLibrary(id) {
 }
 
 function startScanProgressPolling(libraryId) {
-  if (state.scanPollTimer) clearTimeout(state.scanPollTimer);
+  stopScanProgressPolling();
   state.activeScanLibraryId = libraryId;
   pollScanProgress();
 }
@@ -579,17 +582,18 @@ async function pollScanProgress() {
     if (run.status === 'scheduled' || run.status === 'running') {
       state.scanPollTimer = setTimeout(pollScanProgress, 1000);
     } else {
-      state.scanPollTimer = null;
+      stopScanProgressPolling();
       if (state.view === 'settings') await renderSettings();
     }
   } catch (error) {
     showError(error);
-    state.scanPollTimer = null;
+    stopScanProgressPolling();
   }
 }
 
 async function syncScanProgress() {
   if (state.libraryId === 'all') {
+    stopScanProgressPolling();
     elements.scanProgress.classList.add('hidden');
     return;
   }
@@ -598,23 +602,69 @@ async function syncScanProgress() {
   try {
     const run = await api(`/api/libraries/${libraryId}/scan/status`);
     updateScanProgress(run);
+    if (run.status === 'scheduled' || run.status === 'running') {
+      startScanProgressPolling(libraryId);
+    } else {
+      stopScanProgressPolling();
+    }
   } catch (error) {
-    if (error instanceof Error && error.message !== 'No scan run found') showError(error);
+    if (error instanceof Error && error.message === 'No scan run found') {
+      stopScanProgressPolling();
+      elements.scanProgress.classList.add('hidden');
+    } else {
+      showError(error);
+    }
   }
 }
 
 function updateScanProgress(run) {
+  state.scanRun = run;
+  state.scanStartedAt = Date.parse(run.startedAt);
   elements.scanProgress.classList.remove('hidden');
+  if (run.status === 'scheduled' || run.status === 'running') {
+    startScanProgressTicker();
+  } else {
+    stopScanProgressPolling();
+  }
+  renderScanProgress();
+}
+
+function renderScanProgress() {
+  const run = state.scanRun;
+  if (!run) return;
   const library = state.libraries.find((item) => item.id === run.libraryId);
   elements.scanProgressTitle.textContent = `Scansione ${library?.name || ''}`.trim();
   elements.scanProgressPercent.textContent = `${run.percent}%`;
   elements.scanProgressBar.value = run.percent;
-  const count = run.total > 0 ? `${run.processed}/${run.total} elaborati` : 'Preparazione elenco';
-  const elapsed = `Trascorso ${formatDuration(run.elapsedMs)}`;
-  const eta = run.status === 'scheduled' || run.status === 'running'
-    ? run.etaMs === null ? 'ETA in calcolo' : `Mancano ${formatDuration(run.etaMs)}`
+  const active = run.status === 'scheduled' || run.status === 'running';
+  const elapsedMs = active && Number.isFinite(state.scanStartedAt)
+    ? Math.max(0, Date.now() - state.scanStartedAt)
+    : run.elapsedMs;
+  const count = run.phase === 'enumerating'
+    ? `Enumerazione${run.total > 0 ? ` · ${run.total} file trovati` : ''}`
+    : run.total > 0
+      ? `${run.processed}/${run.total} elaborati`
+      : 'Preparazione elenco';
+  const elapsed = `Trascorso ${formatDuration(elapsedMs)}`;
+  const eta = active
+    ? run.etaMs === null
+      ? 'Calcolo ETA...'
+      : `Mancano ${formatDuration(run.etaMs)}`
     : `Completata in ${formatDuration(run.elapsedMs)}`;
-  elements.scanProgressDetails.textContent = `${count} · ${elapsed} · ${eta}`;
+  const rate = run.ratePerSec > 0 ? ` · ${run.ratePerSec.toFixed(1)} file/s` : '';
+  elements.scanProgressDetails.textContent = `${count} · ${elapsed} · ${eta}${rate}`;
+}
+
+function startScanProgressTicker() {
+  if (state.scanTickerTimer) clearInterval(state.scanTickerTimer);
+  state.scanTickerTimer = setInterval(renderScanProgress, 1000);
+}
+
+function stopScanProgressPolling() {
+  if (state.scanPollTimer) clearTimeout(state.scanPollTimer);
+  if (state.scanTickerTimer) clearInterval(state.scanTickerTimer);
+  state.scanPollTimer = null;
+  state.scanTickerTimer = null;
 }
 
 function formatDuration(milliseconds) {

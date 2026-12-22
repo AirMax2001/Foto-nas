@@ -56,6 +56,8 @@ export interface ScanRun {
   percent: number;
   elapsedMs: number;
   etaMs: number | null;
+  phase: 'enumerating' | 'scanning' | 'completed' | 'error';
+  ratePerSec: number;
   updatedAt: string;
 }
 

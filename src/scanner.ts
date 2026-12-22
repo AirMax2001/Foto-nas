@@ -63,7 +63,7 @@ export class IncrementalScanner implements Scanner {
     const startedAt = Date.now();
     const library = this.repository.getLibrary(libraryId);
     if (!library) {
-      this.repository.finishScanRun(runId, 'failed', 0, 0, 'Library no longer exists', 0);
+      this.repository.finishScanRun(runId, 'failed', 0, 0, 'Library no longer exists', 0, 0);
       return;
     }
     const seenMedia = new Set<string>();
@@ -71,7 +71,9 @@ export class IncrementalScanner implements Scanner {
     const errors: string[] = [];
     const tasks: MediaTask[] = [];
     let indexed = 0;
+    let emaRatePerSec = 0;
     try {
+      this.repository.updateScanProgress(runId, 0, 0, 0, null, 'enumerating', 0);
       for (const configuredPath of library.paths) {
         const validated = await this.validator.validateLibraryPath(configuredPath);
         seenDirectories.add(validated);
@@ -84,10 +86,20 @@ export class IncrementalScanner implements Scanner {
           errors,
           0,
           tasks,
+          runId,
+          startedAt,
         );
       }
       const found = tasks.length;
-      this.repository.updateScanProgress(runId, 0, found, 0, null);
+      this.repository.updateScanProgress(
+        runId,
+        0,
+        found,
+        Date.now() - startedAt,
+        null,
+        'scanning',
+        0,
+      );
       for (let index = 0; index < tasks.length; index += 1) {
         const task = tasks[index];
         if (!task) continue;
@@ -100,10 +112,23 @@ export class IncrementalScanner implements Scanner {
         }
         const processed = index + 1;
         const elapsedMs = Date.now() - startedAt;
-        const etaMs = processed > 0
-          ? Math.round(elapsedMs / processed * (found - processed))
+        const instantRatePerSec = elapsedMs > 0 ? processed * 1000 / elapsedMs : 0;
+        emaRatePerSec = emaRatePerSec === 0
+          ? instantRatePerSec
+          : emaRatePerSec * 0.7 + instantRatePerSec * 0.3;
+        const reliable = processed >= 10 && elapsedMs >= 3000 && emaRatePerSec > 0;
+        const etaMs = reliable
+          ? Math.round((found - processed) / emaRatePerSec * 1000)
           : null;
-        this.repository.updateScanProgress(runId, processed, found, elapsedMs, etaMs);
+        this.repository.updateScanProgress(
+          runId,
+          processed,
+          found,
+          elapsedMs,
+          etaMs,
+          'scanning',
+          emaRatePerSec,
+        );
       }
       this.repository.deleteStaleMedia(libraryId, seenMedia);
       this.repository.deleteStaleDirectories(libraryId, seenDirectories);
@@ -115,6 +140,7 @@ export class IncrementalScanner implements Scanner {
         indexed,
         error,
         Date.now() - startedAt,
+        emaRatePerSec,
       );
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -125,6 +151,7 @@ export class IncrementalScanner implements Scanner {
         indexed,
         message,
         Date.now() - startedAt,
+        emaRatePerSec,
       );
       throw error;
     }
@@ -138,6 +165,8 @@ export class IncrementalScanner implements Scanner {
     errors: string[],
     depth: number,
     tasks: MediaTask[],
+    runId: number,
+    startedAt: number,
   ): Promise<void> {
     if (depth > this.config.maxScanDepth) {
       errors.push(`Maximum depth exceeded at ${internalPath}`);
@@ -169,6 +198,8 @@ export class IncrementalScanner implements Scanner {
             errors,
             depth + 1,
             tasks,
+            runId,
+            startedAt,
           );
         } catch (error) {
           errors.push(`${childInternal}: ${error instanceof Error ? error.message : String(error)}`);
@@ -178,6 +209,17 @@ export class IncrementalScanner implements Scanner {
         if (!type) continue;
         seenMedia.add(childInternal);
         tasks.push({ internalPath: childInternal, type });
+        if (tasks.length % 25 === 0) {
+          this.repository.updateScanProgress(
+            runId,
+            0,
+            tasks.length,
+            Date.now() - startedAt,
+            null,
+            'enumerating',
+            0,
+          );
+        }
       }
     }
   }

@@ -97,6 +97,8 @@ export class SqliteDatabase {
         percent INTEGER NOT NULL DEFAULT 0,
         elapsed_ms INTEGER NOT NULL DEFAULT 0,
         eta_ms INTEGER,
+        phase TEXT NOT NULL DEFAULT 'enumerating',
+        rate_per_sec REAL NOT NULL DEFAULT 0,
         updated_at TEXT
       );
       CREATE INDEX IF NOT EXISTS idx_scan_runs_library ON scan_runs(library_id, id DESC);
@@ -107,6 +109,8 @@ export class SqliteDatabase {
     this.ensureColumn('scan_runs', 'percent', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('scan_runs', 'elapsed_ms', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('scan_runs', 'eta_ms', 'INTEGER');
+    this.ensureColumn('scan_runs', 'phase', "TEXT NOT NULL DEFAULT 'enumerating'");
+    this.ensureColumn('scan_runs', 'rate_per_sec', 'REAL NOT NULL DEFAULT 0');
     this.ensureColumn('scan_runs', 'updated_at', 'TEXT');
     this.connection.exec(`
       UPDATE media SET sort_at = COALESCE(
@@ -402,8 +406,9 @@ export class SqliteRepository {
     const now = new Date().toISOString();
     const result = this.db.connection.prepare(`
       INSERT INTO scan_runs (
-        library_id, status, started_at, processed, total, percent, elapsed_ms, eta_ms, updated_at
-      ) VALUES (?, ?, ?, 0, 0, 0, 0, NULL, ?)
+        library_id, status, started_at, processed, total, percent, elapsed_ms, eta_ms,
+        phase, rate_per_sec, updated_at
+      ) VALUES (?, ?, ?, 0, 0, 0, 0, NULL, 'enumerating', 0, ?)
     `).run(libraryId, status, now, now);
     return this.getScanRun(Number(result.lastInsertRowid))!;
   }
@@ -411,8 +416,8 @@ export class SqliteRepository {
   markScanRunRunning(id: number): void {
     const now = new Date().toISOString();
     this.db.connection.prepare(
-      'UPDATE scan_runs SET status=?, started_at=?, updated_at=? WHERE id=?',
-    ).run('running', now, now, id);
+      'UPDATE scan_runs SET status=?, started_at=?, phase=?, updated_at=? WHERE id=?',
+    ).run('running', now, 'enumerating', now, id);
   }
 
   updateScanProgress(
@@ -421,12 +426,15 @@ export class SqliteRepository {
     total: number,
     elapsedMs: number,
     etaMs: number | null,
+    phase: 'enumerating' | 'scanning',
+    ratePerSec: number,
   ): void {
     const percent = total > 0 ? Math.min(100, Math.floor(processed * 100 / total)) : 0;
     const now = new Date().toISOString();
     this.db.connection.prepare(`
-      UPDATE scan_runs SET processed=?, total=?, percent=?, elapsed_ms=?, eta_ms=?, updated_at=? WHERE id=?
-    `).run(processed, total, percent, elapsedMs, etaMs, now, id);
+      UPDATE scan_runs SET processed=?, total=?, percent=?, elapsed_ms=?, eta_ms=?,
+                           phase=?, rate_per_sec=?, updated_at=? WHERE id=?
+    `).run(processed, total, percent, elapsedMs, etaMs, phase, ratePerSec, now, id);
   }
 
   updateScanRun(id: number, status: string, found: number, indexed: number, error: string | null): void {
@@ -444,12 +452,27 @@ export class SqliteRepository {
     indexed: number,
     error: string | null,
     elapsedMs: number,
+    ratePerSec: number,
   ): void {
     const now = new Date().toISOString();
     this.db.connection.prepare(`
       UPDATE scan_runs SET status=?, finished_at=?, error=?, found=?, indexed_count=?,
-                           processed=?, total=?, percent=100, elapsed_ms=?, eta_ms=0, updated_at=? WHERE id=?
-    `).run(status, now, error, found, indexed, found, found, elapsedMs, now, id);
+                           processed=?, total=?, percent=100, elapsed_ms=?, eta_ms=0,
+                           phase=?, rate_per_sec=?, updated_at=? WHERE id=?
+    `).run(
+      status,
+      now,
+      error,
+      found,
+      indexed,
+      found,
+      found,
+      elapsedMs,
+      status === 'failed' || status === 'completed_with_errors' ? 'error' : 'completed',
+      ratePerSec,
+      now,
+      id,
+    );
   }
 
   updateMediaThumbnail(id: number, thumbPath: string | null, error: string | null): void {
@@ -542,6 +565,8 @@ interface ScanRunRow {
   percent: number;
   elapsed_ms: number;
   eta_ms: number | null;
+  phase: 'enumerating' | 'scanning' | 'completed' | 'error';
+  rate_per_sec: number;
   updated_at: string;
 }
 
@@ -581,6 +606,8 @@ function toScanRun(row: ScanRunRow): ScanRun {
     percent: row.percent,
     elapsedMs: row.elapsed_ms,
     etaMs: row.eta_ms,
+    phase: row.phase,
+    ratePerSec: row.rate_per_sec,
     updatedAt: row.updated_at,
   };
 }

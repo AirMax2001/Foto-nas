@@ -62,6 +62,8 @@ test('migrates old media and scan_runs tables with progress columns', async () =
     assert.equal(mediaColumns.some((column) => column.name === 'sort_at'), true);
     assert.equal(scanColumns.some((column) => column.name === 'percent'), true);
     assert.equal(scanColumns.some((column) => column.name === 'eta_ms'), true);
+    assert.equal(scanColumns.some((column) => column.name === 'phase'), true);
+    assert.equal(scanColumns.some((column) => column.name === 'rate_per_sec'), true);
   } finally {
     db?.close();
     await rm(temp, { recursive: true, force: true });
@@ -77,13 +79,21 @@ test('scan progress is persisted and returned', async () => {
     const repository = new SqliteRepository(db);
     const library = repository.createLibrary('test', ['/test']);
     const run = repository.createScanRun(library.id, 'running');
-    repository.updateScanProgress(run.id, 4, 10, 5000, 7500);
+    repository.updateScanProgress(run.id, 4, 10, 5000, 7500, 'scanning', 0.8);
     const updated = repository.getScanRun(run.id);
     assert.equal(updated?.processed, 4);
     assert.equal(updated?.total, 10);
     assert.equal(updated?.percent, 40);
     assert.equal(updated?.elapsedMs, 5000);
     assert.equal(updated?.etaMs, 7500);
+    assert.equal(updated?.phase, 'scanning');
+    assert.equal(updated?.ratePerSec, 0.8);
+    repository.finishScanRun(run.id, 'completed', 10, 10, null, 6000, 1);
+    const completed = repository.getScanRun(run.id);
+    assert.equal(completed?.phase, 'completed');
+    assert.equal(completed?.elapsedMs, 6000);
+    assert.equal(completed?.etaMs, 0);
+    assert.equal(completed?.ratePerSec, 1);
   } finally {
     db?.close();
     await rm(temp, { recursive: true, force: true });

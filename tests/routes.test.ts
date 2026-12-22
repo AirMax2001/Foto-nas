@@ -25,6 +25,8 @@ test('scan accepts empty JSON body and {}', async () => {
           percent: 40,
           elapsedMs: 5000,
           etaMs: 7500,
+          phase: 'scanning',
+          ratePerSec: 0.8,
         } : null;
       },
       getDirectories(...args: Array<number | string | boolean | null>) {
@@ -74,6 +76,8 @@ test('scan accepts empty JSON body and {}', async () => {
     });
     assert.equal(status.statusCode, 200);
     assert.equal(status.json().percent, 40);
+    assert.equal(status.json().phase, 'scanning');
+    assert.equal(status.json().ratePerSec, 0.8);
 
     const folders = await app.inject({
       method: 'GET',
