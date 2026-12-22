@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3';
-import { mkdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
 import type {
   DirectoryItem,
   Library,
@@ -20,9 +20,14 @@ export class SqliteDatabase {
     this.migrate();
   }
 
-  static async create(dataDir: string): Promise<SqliteDatabase> {
-    await mkdir(dataDir, { recursive: true });
-    return new SqliteDatabase(join(dataDir, 'foto-nas.sqlite'));
+  static async create(dbPath: string): Promise<SqliteDatabase> {
+    mkdirSync(dirname(dbPath), { recursive: true });
+    try {
+      return new SqliteDatabase(dbPath);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(`Cannot open SQLite database at ${dbPath}: ${message}`, { cause: error });
+    }
   }
 
   ping(): void {

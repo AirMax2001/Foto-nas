@@ -4,7 +4,7 @@ import { stat } from 'node:fs/promises';
 import { zod } from './zod.js';
 import type { AppConfig } from './config.js';
 import type { SqliteDatabase, SqliteRepository } from './db.js';
-import type { PathValidator } from './media.js';
+import { PathValidationError, type PathValidator } from './media.js';
 import type { Scanner } from './scanner.js';
 import type { ThumbnailGenerator } from './thumbnail.js';
 
@@ -23,6 +23,25 @@ const librarySchema = zod.object({
 });
 
 export function registerRoutes(app: FastifyInstance, deps: RouteDependencies): void {
+  app.removeContentTypeParser('application/json');
+  app.addContentTypeParser('application/json', { parseAs: 'string' }, (_request, body, done) => {
+    const text = body.toString();
+    if (text.trim() === '') {
+      done(null, {});
+      return;
+    }
+    try {
+      done(null, JSON.parse(text));
+    } catch (error) {
+      const parseError = new Error(
+        error instanceof Error ? error.message : String(error),
+      ) as Error & { code: string; statusCode: number };
+      parseError.code = 'FST_ERR_CTP_INVALID_JSON_BODY';
+      parseError.statusCode = 400;
+      done(parseError);
+    }
+  });
+
   app.get('/healthz', async (_request, reply) => {
     deps.db.ping();
     return reply.send({ status: 'ok', db: 'ok', root: 'ok' });
@@ -133,6 +152,17 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDependencies): v
     }
     if (error instanceof HttpError) {
       return reply.code(error.statusCode).send({ error: error.message });
+    }
+    if (error instanceof PathValidationError) {
+      return reply.code(error.statusCode).send({ error: error.message });
+    }
+    if (
+      error instanceof Error
+      && 'code' in error
+      && typeof error.code === 'string'
+      && error.code.startsWith('FST_ERR_CTP_')
+    ) {
+      return reply.code(400).send({ error: 'Invalid JSON body' });
     }
     if (error instanceof Error && 'code' in error && error.code === 'SQLITE_CONSTRAINT_UNIQUE') {
       return reply.code(409).send({ error: 'A library with this name already exists' });

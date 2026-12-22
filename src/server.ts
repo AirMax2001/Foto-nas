@@ -14,8 +14,8 @@ export async function createServer() {
   const config = parseConfig(process.env);
   await mkdir(config.dataDir, { recursive: true });
   await mkdir(config.cacheDir, { recursive: true });
-  const validator = await createRootPathValidator(config.nasRoot);
-  const db = await SqliteDatabase.create(config.dataDir);
+  const validator = await createRootPathValidator(config.mediaRoot);
+  const db = await SqliteDatabase.create(config.dbPath);
   const repository = new SqliteRepository(db);
   const thumbnails = new SharpThumbnailGenerator(config.cacheDir);
   const scanner = new IncrementalScanner(repository, validator, thumbnails, config);

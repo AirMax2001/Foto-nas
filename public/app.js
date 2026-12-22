@@ -64,9 +64,12 @@ function syncUrl(replace = false) {
 }
 
 async function api(path, options = {}) {
+  const headers = options.body !== undefined
+    ? { 'Content-Type': 'application/json', ...(options.headers || {}) }
+    : { ...(options.headers || {}) };
   const response = await fetch(path, {
     ...options,
-    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+    headers,
   });
   if (!response.ok) {
     let message = `HTTP ${response.status}`;
@@ -380,7 +383,7 @@ async function renderSettings() {
     <h2 id="form-title">Nuova libreria</h2>
     <form id="library-form">
       <div class="field"><label>Nome custom</label><input class="input" name="name" required maxlength="100"></div>
-      <div class="field"><label>Path interni, uno per riga (es. /massifoto1)</label><textarea class="textarea" name="paths" required></textarea></div>
+      <div class="field"><label>Path relativi alla root media, uno per riga (es. discoDVecchio o /discoDVecchio)</label><textarea class="textarea" name="paths" required></textarea></div>
       <div class="form-actions"><button class="button" type="submit">Salva</button><button id="cancel-edit" class="button" type="button">Annulla</button></div>
     </form>`;
   const listPanel = document.createElement('div');

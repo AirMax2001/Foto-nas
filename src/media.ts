@@ -2,6 +2,15 @@ import { posix, relative, resolve, sep } from 'node:path';
 import { realpath, stat } from 'node:fs/promises';
 import type { MediaType } from './types.js';
 
+export class PathValidationError extends Error {
+  constructor(
+    readonly statusCode: 400 | 404,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
 export interface PathValidator {
   normalizeInternalPath(value: string): string;
   validateLibraryPath(value: string): Promise<string>;
@@ -11,20 +20,32 @@ export interface PathValidator {
 
 export class RootPathValidator implements PathValidator {
   readonly realRoot: string;
+  private readonly configuredRoot: string;
 
   constructor(root: string, realRoot: string) {
+    this.configuredRoot = posix.normalize(root);
     this.realRoot = realRoot;
   }
 
   normalizeInternalPath(value: string): string {
-    if (!value.startsWith('/')) {
-      throw new Error('Internal path must start with /');
+    const trimmed = value.trim();
+    if (!trimmed) {
+      throw new PathValidationError(400, 'Media path cannot be empty');
     }
-    const rawSegments = value.split('/');
+    const withLeadingSlash = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+    const rawSegments = withLeadingSlash.split('/');
     if (rawSegments.includes('..') || rawSegments.includes('.')) {
-      throw new Error('Path traversal is not allowed');
+      throw new PathValidationError(400, 'Path traversal is not allowed');
     }
-    const normalized = posix.normalize(value);
+    let normalized = posix.normalize(withLeadingSlash);
+    const configuredPrefix = this.configuredRoot === '/' ? '/' : `${this.configuredRoot}/`;
+    while (normalized === this.configuredRoot || normalized.startsWith(configuredPrefix)) {
+      normalized = normalized.slice(this.configuredRoot.length) || '/';
+    }
+    const rootBase = posix.basename(this.configuredRoot);
+    if (rootBase !== '/' && (normalized === `/${rootBase}` || normalized.startsWith(`/${rootBase}/`))) {
+      normalized = normalized.slice(rootBase.length + 1) || '/';
+    }
     if (normalized !== '/' && normalized.endsWith('/')) {
       return normalized.slice(0, -1);
     }
@@ -34,9 +55,14 @@ export class RootPathValidator implements PathValidator {
   async validateLibraryPath(value: string): Promise<string> {
     const normalized = this.normalizeInternalPath(value);
     const resolved = await this.resolveInternalPath(normalized);
-    const info = await stat(resolved);
+    let info;
+    try {
+      info = await stat(resolved);
+    } catch (error) {
+      throw pathStatError(normalized, error);
+    }
     if (!info.isDirectory()) {
-      throw new Error(`Library path is not a directory: ${normalized}`);
+      throw new PathValidationError(400, `Library path is not a directory: ${normalized}`);
     }
     return normalized;
   }
@@ -44,10 +70,16 @@ export class RootPathValidator implements PathValidator {
   async resolveInternalPath(value: string): Promise<string> {
     const normalized = this.normalizeInternalPath(value);
     const fullPath = resolve(this.realRoot, `.${normalized}`);
-    const realPath = await realpath(fullPath);
-    if (!this.isInside(realPath)) {
-      throw new Error(`Path escapes NAS root: ${normalized}`);
+    let realPath;
+    try {
+      realPath = await realpath(fullPath);
+    } catch (error) {
+      throw pathStatError(normalized, error);
     }
+    if (!this.isInside(realPath)) {
+      throw new PathValidationError(400, `Path escapes media root: ${normalized}`);
+    }
+
     return realPath;
   }
 
@@ -55,6 +87,18 @@ export class RootPathValidator implements PathValidator {
     const rel = relative(this.realRoot, realPath);
     return rel === '' || (!rel.startsWith(`..${sep}`) && rel !== '..');
   }
+}
+
+function pathStatError(normalized: string, error: unknown): PathValidationError {
+  if (error instanceof Error && 'code' in error) {
+    if (error.code === 'ENOENT') {
+      return new PathValidationError(404, `Media path not found: ${normalized}`);
+    }
+    if (error.code === 'EACCES' || error.code === 'EPERM') {
+      return new PathValidationError(400, `Media path is not accessible: ${normalized}`);
+    }
+  }
+  return new PathValidationError(400, `Cannot resolve media path: ${normalized}`);
 }
 
 export async function createRootPathValidator(root: string): Promise<RootPathValidator> {

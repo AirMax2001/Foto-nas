@@ -57,7 +57,7 @@ cd /percorso/Foto-nas
 npm ci
 npm run build
 npm test
-NAS_ROOT=/percorso/root-nas DATA_DIR=/tmp/foto-nas-data CACHE_DIR=/tmp/foto-nas-cache npm start
+NAS_ROOT=/percorso/root-nas MEDIA_ROOT=/percorso/root-nas DB_PATH=/tmp/foto-nas-data/gallery.db DATA_DIR=/tmp/foto-nas-data CACHE_DIR=/tmp/foto-nas-cache npm start
 ```
 
 Apri `http://localhost:3000`. La root NAS deve esistere e essere leggibile. In sviluppo può essere una cartella locale.
@@ -128,6 +128,7 @@ In Portainer:
 GHCR_OWNER=OWNER
 GHCR_REPO=foto-nas
 NAS_ROOT=/volume1/Foto
+HOST_PORT=8080
 PORT=3000
 MEM_LIMIT=1g
 CPUS=1.5
@@ -138,18 +139,18 @@ MAX_SCAN_DEPTH=32
 `GHCR_OWNER` deve essere l'owner GitHub esatto; `GHCR_REPO` deve essere `foto-nas` (o il nome reale del repository). Il compose usa solo `image: ghcr.io/...`, quindi Portainer scarica l'immagine costruita da GitHub Actions.
 
 5. Deploy lo stack.
-6. Apri `http://IP-ASUSTOR:3000`.
+6. Apri `http://IP-ASUSTOR:8080`. La porta interna dell'app resta `3000`; `HOST_PORT` controlla la porta pubblicata dal compose.
 
 ### 3. Configura una libreria
 
 In **Impostazioni → Librerie**:
 
 1. Inserisci un nome custom, per esempio `massi`.
-2. Inserisci uno o più path interni, uno per riga, per esempio `/massifoto1` e `/massifoto2`.
+2. Inserisci uno o più path relativi alla root media, uno per riga, per esempio `discoDVecchio`, `/discoDVecchio` o `/media/discoDVecchio`.
 3. Salva.
 4. Premi **Scansiona**.
 
-I path sono relativi alla root `/nas`; quindi `/massifoto1` corrisponde a `/volume1/Foto/massifoto1` sull'host. Il server accetta solo directory reali dentro `/nas`, rifiuta `..`, path assoluti esterni e symlink che escano dalla root.
+I path sono relativi alla `MEDIA_ROOT` interna. Nel compose `MEDIA_ROOT=/nas` e la root NAS host `/volume1/Foto` viene montata su `/nas:ro`; quindi `discoDVecchio` o `/discoDVecchio` corrispondono a `/volume1/Foto/discoDVecchio`. `/nas/discoDVecchio` è accettato come alias della root configurata, evitando `/nas/nas/...`. Se `MEDIA_ROOT=/nas/media`, `/media/discoDVecchio` è accettato come alias. Il server accetta solo directory reali dentro la root media, rifiuta `..`, path esterni e symlink che escano dalla root; una directory inesistente restituisce HTTP 404 leggibile.
 
 ## Variabili ambiente
 
@@ -157,8 +158,10 @@ I path sono relativi alla root `/nas`; quindi `/massifoto1` corrisponde a `/volu
 |---|---:|---|
 | `PORT` | `3000` | Porta interna |
 | `HOST` | `0.0.0.0` | Bind |
-| `NAS_ROOT` | `/nas` | Root NAS interna |
-| `DATA_DIR` | `/data` | SQLite e indice |
+| `NAS_ROOT` | `/nas` | Root NAS interna (compatibilità) |
+| `MEDIA_ROOT` | valore di `NAS_ROOT` | Root media reale usata per risolvere i path |
+| `DATA_DIR` | `/data` | Directory dati |
+| `DB_PATH` | `/data/foto-nas.sqlite` | File SQLite completo, es. `/data/gallery.db` |
 | `CACHE_DIR` | `/cache` | Thumbnail |
 | `SCAN_DEBOUNCE_MS` | `1500` | Debounce scan manuale |
 | `WORKER_CONCURRENCY` | `1` | Un solo worker thumbnail |

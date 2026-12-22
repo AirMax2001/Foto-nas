@@ -3,12 +3,14 @@ services:
     image: ghcr.io/${GHCR_OWNER:-OWNER}/${GHCR_REPO:-foto-nas}:latest
     restart: unless-stopped
     ports:
-      - "${PORT:-3000}:3000"
+      - "${HOST_PORT:-8080}:3000"
     environment:
       PORT: "3000"
       HOST: "0.0.0.0"
       NAS_ROOT: "/nas"
+      MEDIA_ROOT: "/nas"
       DATA_DIR: "/data"
+      DB_PATH: "/data/gallery.db"
       CACHE_DIR: "/cache"
       SCAN_DEBOUNCE_MS: "${SCAN_DEBOUNCE_MS:-1500}"
       WORKER_CONCURRENCY: "1"
