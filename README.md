@@ -17,3 +17,4 @@ Non ha password: usala solo in rete locale o tramite VPN.
 - Aggiunto: barra di avanzamento; più cartelle sotto lo stesso nome (aggiungi di nuovo con lo stesso nome).
 - Il NAS usa il Web editor di Portainer (senza git), porta 8085, foto in /volume1/home/Massi/MyPhoto (da confermare).
 - Aggiunto: tasto Elimina, sposta in #cestino (volume senza :ro).
+- Aggiunto: albero cartelle con filtro, selezione multipla e spostamento. Cestino: proposto tasto Svuota cestino, da decidere.

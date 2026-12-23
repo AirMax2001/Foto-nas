@@ -210,6 +210,56 @@ def trash(i: int):
             raise HTTPException(400, f"Non riesco a eliminare: {e.strerror}")
         c.execute("DELETE FROM media WHERE path=?", (row["path"],))
 
+def roots(c, account):
+    r = c.execute("SELECT path FROM account WHERE id=?", (account,)).fetchone()
+    return r["path"].split("\n") if r else []
+
+@app.get("/api/folders")
+def folders(account: int):
+    with db() as c:
+        bases = roots(c, account)
+    out = []
+    for base in bases:
+        for root, sub, _ in os.walk(base):
+            sub[:] = sorted(d for d in sub if not d.startswith((".", "@", "#")))
+            out.append(root)
+    return out
+
+class Move(BaseModel):
+    account: int
+    ids: list[int]
+    to: str
+
+@app.post("/api/move")
+def move(m: Move):
+    to = inside(m.to)
+    moved, failed = 0, []
+    with db() as c:
+        if not os.path.isdir(to) or not any((to + "/").startswith(b.rstrip("/") + "/") for b in roots(c, m.account)):
+            raise HTTPException(400, "Cartella di destinazione non valida")
+        for i in m.ids:
+            row = c.execute("SELECT * FROM media WHERE id=? AND account=?", (i, m.account)).fetchone()
+            if not row or os.path.dirname(row["path"]) == to:
+                continue
+            src = inside(row["path"])
+            base, ext = os.path.splitext(os.path.basename(src))
+            dst = os.path.join(to, base + ext)
+            if os.path.exists(dst):
+                dst = os.path.join(to, f"{base}_{time.time_ns()}{ext}")
+            try:
+                os.rename(src, dst)
+            except OSError as e:
+                failed.append(f"{base}{ext}: {e.strerror}")
+                continue
+            thumbs = [(cached(row, k), cached({"path": dst, "mtime": row["mtime"]}, k)) for k in "tp"]
+            for old, new in thumbs:
+                if os.path.exists(old):
+                    os.replace(old, new)
+            c.execute("UPDATE OR REPLACE media SET path=? WHERE path=?", (dst, src))
+            c.commit()
+            moved += 1
+    return {"moved": moved, "failed": failed}
+
 @app.get("/api/status")
 def status():
     with db() as c:
@@ -227,19 +277,23 @@ def dirs(path: str = MEDIA):
         return []
     return sorted(e.path for e in os.scandir(p) if e.is_dir() and not e.name.startswith((".", "@", "#")))
 
-def where(account, kind):
+def where(account, kind, folder=""):
     q = "account=?" + {"foto": " AND video=0", "video": " AND video=1"}.get(kind, "")
-    return q, [account]
+    a = [account]
+    if folder:
+        q += " AND substr(path,1,?)=?"
+        a += [len(folder) + 1, folder + "/"]
+    return q, a
 
 @app.get("/api/days")
-def days(account: int, kind: str = "all"):
-    q, a = where(account, kind)
+def days(account: int, kind: str = "all", folder: str = ""):
+    q, a = where(account, kind, folder)
     with db() as c:
         return [list(r) for r in c.execute(f"SELECT substr(date,1,10) d, COUNT(*) FROM media WHERE {q} GROUP BY d ORDER BY d DESC", a)]
 
 @app.get("/api/items")
-def items(account: int, day: str, kind: str = "all"):
-    q, a = where(account, kind)
+def items(account: int, day: str, kind: str = "all", folder: str = ""):
+    q, a = where(account, kind, folder)
     with db() as c:
         return [list(r) for r in c.execute(f"SELECT id,video,mtime FROM media WHERE {q} AND date>=? AND date<? ORDER BY date DESC,id", a + [day, day + "U"])]
 

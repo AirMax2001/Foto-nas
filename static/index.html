@@ -17,27 +17,34 @@ form{display:flex;flex-direction:column;gap:8px;max-width:460px}li{margin:8px 0}
 #box button{position:absolute;background:#0008;color:#fff;border:0;font-size:24px;width:48px;height:48px}
 @media(max-width:600px){body{flex-direction:column}nav{width:auto;flex-direction:row;flex-wrap:wrap;padding:8px}nav>*{min-width:0;flex:1}#st{flex-basis:100%}}
 #st{font-size:13px;margin-top:auto}#st progress{width:100%;accent-color:var(--acc)}li{white-space:pre-line}
+#tree{overflow:auto;flex:1;min-height:0;font-size:14px}#tree details{margin-left:10px}#tree summary{cursor:pointer;white-space:nowrap}#tree span{padding:2px 4px;border-radius:4px}#tree span.on{background:var(--acc)}
+.grid button.s{outline:4px solid var(--acc);outline-offset:-4px;opacity:.6}dialog{background:var(--bg);color:var(--ink);max-width:90vw}#to{max-width:80vw}
+@media(max-width:600px){#tree{flex-basis:100%;max-height:25vh}}
 </style></head><body>
-<nav><select id="acc" aria-label="Account"></select><button id="bf" class="on">Foto</button><button id="bc">Cartelle</button><div id="st" role="status"><span></span><progress max="1"></progress></div></nav>
+<nav><select id="acc" aria-label="Account"></select><button id="bf" class="on">Foto</button><button id="bc">Cartelle</button><div id="tree"></div><div id="st" role="status"><span></span><progress max="1"></progress></div></nav>
 <main id="main"></main>
+<dialog id="dlg"><p>Sposta in</p><select id="to"></select><p><button id="ok">Sposta</button> <button id="no">Annulla</button></p></dialog>
 <div id="box"><div id="view"></div>
 <button id="x" style="top:12px;right:12px" aria-label="Chiudi">×</button>
 <button id="del" style="top:12px;left:12px;width:auto;padding:0 14px;font-size:16px">Elimina</button>
+<button id="mv" style="top:12px;left:110px;width:auto;padding:0 14px;font-size:16px">Sposta</button>
 <button id="prev" style="left:12px;top:45%" aria-label="Precedente">‹</button>
 <button id="next" style="right:12px;top:45%" aria-label="Successiva">›</button></div>
 <script>
 const $=s=>document.querySelector(s),el=(t,p={})=>Object.assign(document.createElement(t),p);
 const api=async(u,o)=>{const r=await fetch(u,o),j=await r.json();if(!r.ok)throw Error(typeof j.detail=="string"?j.detail:"Richiesta non valida");return j};
-let accounts=[],kind="all",days=[],cache={},io,cur,run=0;
+let folder='',sel=null,ids=[],accounts=[],kind="all",days=[],cache={},io,cur,run=0;
 async function load(){accounts=await api("/api/accounts");const s=$("#acc"),v=s.value||localStorage.acc;
 s.replaceChildren(...accounts.map(a=>new Option(a.name,a.id)));if(accounts.some(a=>a.id==v))s.value=v}
-const items=async d=>cache[d]||=await api(`/api/items?account=${$("#acc").value}&kind=${kind}&day=${d}`);
+const items=async d=>cache[d]||=await api(`/api/items?account=${$("#acc").value}&kind=${kind}&day=${d}&folder=${encodeURIComponent(folder)}`);
 async function photos(){const me=++run,m=$("#main");tab("#bf");io?.disconnect();cache={};
 if(!accounts.length)return folders();
-const found=await api(`/api/days?account=${$("#acc").value}&kind=${kind}`);if(me!=run)return;days=found;
+const found=await api(`/api/days?account=${$("#acc").value}&kind=${kind}&folder=${encodeURIComponent(folder)}`);if(me!=run)return;days=found;
 const h=el("header");for(const[k,t]of[["all","Mostra tutti"],["foto","Solo foto"],["video","Solo video"]])
 h.append(el("button",{textContent:t,className:k==kind?"on":"",onclick:()=>{kind=k;photos()}}));
-h.append(el("button",{textContent:"Aggiorna",onclick:async()=>{await load();photos()}}));m.replaceChildren(h);
+h.append(el("button",{textContent:"Aggiorna",onclick:async()=>{await load();photos()}}));m.replaceChildren(h);sel=null;
+const bs=el("button",{textContent:"Seleziona"}),bm=el("button",{textContent:"Sposta",hidden:true,onclick:()=>sel.size?ask([...sel]):alert("Tocca prima le foto da spostare")});
+bs.onclick=()=>{sel=sel?null:new Set();bm.hidden=!sel;bs.textContent=sel?"Annulla selezione":"Seleziona";if(!sel)m.querySelectorAll(".s").forEach(x=>x.classList.remove("s"))};h.append(bs,bm);
 const a=accounts.find(a=>a.id==$("#acc").value);
 if(a.pending)m.append(el("p",{textContent:`Sto preparando le miniature: ne mancano ${a.pending}.`}));
 if(!days.length)m.append(el("p",{textContent:"Nessun file per ora. Se hai appena aggiunto la cartella, premi Aggiorna tra poco."}));
@@ -45,20 +52,30 @@ const w=m.clientWidth-32,n=Math.max(3,Math.floor(w/110)),s=(w-(n-1)*3)/n;
 m.style.setProperty("--n",n);m.style.setProperty("--s",s+"px");
 io=new IntersectionObserver(es=>es.forEach(async e=>{const g=e.target;g.vis=e.isIntersecting;
 if(!g.vis)return g.replaceChildren();const list=await items(g.day);if(!g.vis||me!=run)return;
-g.replaceChildren(...list.map(([id,v,t],i)=>{const b=el("button",{className:v?"v":"",onclick:()=>open(g.idx,i)});
+g.replaceChildren(...list.map(([id,v,t],i)=>{const b=el("button",{className:(v?"v":"")+(sel?.has(id)?" s":""),onclick:()=>{if(!sel)return open(g.idx,i);sel[sel.has(id)?"delete":"add"](id);b.classList.toggle("s")}});
 b.append(el("img",{src:`/m/${id}/t?v=${t}`,loading:"lazy",decoding:"async",alt:""}));return b}))}),{root:m,rootMargin:"800px"});
 days.forEach(([d,c],idx)=>{const g=el("div",{className:"grid",day:d,idx});g.style.height=Math.ceil(c/n)*(s+3)-3+"px";
 m.append(el("h2",{textContent:new Date(d+"T12:00").toLocaleDateString("it-IT",{day:"numeric",month:"long",year:"numeric"})}),g);io.observe(g)})}
 async function open(d,i){const list=await items(days[d][0]);cur=[d,i];const[id,v,t]=list[i],src=k=>`/m/${id}/${k}?v=${t}`;
 const node=v?el("video",{src:src("o"),controls:true,autoplay:true,poster:src("t")}):el("img",{src:src("p"),alt:""});
-$("#view").replaceChildren(node);$("#del").dataset.id=id;$("#box").style.display="block"}
+$("#view").replaceChildren(node);$("#del").dataset.id=id;ids=[id];$("#box").style.display="block"}
 async function step(x){let[d,i]=cur;i+=x;if(i<0){if(!d)return;i=(await items(days[--d][0])).length-1}
 else if(i>=(await items(days[d][0])).length){if(d+1>=days.length)return;d++;i=0}open(d,i)}
 const close=()=>{$("#box").style.display="none";$("#view").replaceChildren()};
 $("#x").onclick=close;
+async function reload(){const y=$("#main").scrollTop;close();await load();await photos();$("#main").scrollTop=y}
+let moving=[];
+async function ask(list){moving=list;const f=await api("/api/folders?account="+$("#acc").value);$("#to").replaceChildren(...f.map(p=>new Option(p.replace(/^\/media\/?/,"")||"Cartella principale",p)));$("#dlg").showModal()}
+$("#mv").onclick=()=>{const l=ids;close();ask(l)};$("#no").onclick=()=>$("#dlg").close();
+$("#ok").onclick=async()=>{try{const r=await api("/api/move",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({account:+$("#acc").value,ids:moving,to:$("#to").value})});
+$("#dlg").close();await reload();if(r.failed.length)alert(`Spostati ${r.moved}. Non spostati:\n${r.failed.slice(0,10).join("\n")}`)}catch(e){alert(e.message)}};
+function node(path,label){const d=el("details"),s=el("summary"),n=el("span",{textContent:label,tabIndex:0});s.append(n);d.append(s);
+n.onclick=e=>{e.preventDefault();document.querySelectorAll("#tree span").forEach(x=>x.className="");n.className="on";folder=path;d.open=true;photos()};
+d.ontoggle=async()=>{if(!d.open||d.done)return;d.done=true;const l=await api("/api/dirs?path="+encodeURIComponent(path));d.append(...l.map(p=>node(p,p.split("/").pop())))};return d}
+function tree(){folder='';const a=accounts.find(a=>a.id==$("#acc").value);$("#tree").replaceChildren(...(a?a.path.split("\n").map(p=>node(p,p.split("/").pop())):[]))}
 $("#del").onclick=async()=>{if(!confirm("Spostare questo file nel cestino del NAS?"))return;
 try{const r=await fetch("/api/media/"+$("#del").dataset.id,{method:"DELETE"});if(!r.ok)throw Error((await r.json()).detail);
-const y=$("#main").scrollTop;close();await load();await photos();$("#main").scrollTop=y}catch(e){alert(e.message)}};$("#prev").onclick=()=>step(-1);$("#next").onclick=()=>step(1);
+await reload()}catch(e){alert(e.message)}};$("#prev").onclick=()=>step(-1);$("#next").onclick=()=>step(1);
 onkeydown=e=>{if($("#box").style.display!="block")return;if(e.key=="Escape")close();if(e.key=="ArrowLeft")step(-1);if(e.key=="ArrowRight")step(1)};
 let x0;$("#view").ontouchstart=e=>x0=e.touches[0].clientX;$("#view").ontouchend=e=>{const d=e.changedTouches[0].clientX-x0;if(Math.abs(d)>60)step(d<0?1:-1)};
 function tab(id){for(const b of["#bf","#bc"])$(b).className=b==id?"on":""}
@@ -82,7 +99,7 @@ else{t.textContent=s.total?`Finito: ${s.total} file`:"Nessun file trovato";p.val
 if(err)t.textContent+=`. Errore di lettura: ${err}`;
 if(working||busy){await load();list()}busy=working}catch{}setTimeout(poll,3000)}
 poll();
-$("#bf").onclick=async()=>{await load();photos()};$("#bc").onclick=folders;
-$("#acc").onchange=e=>{localStorage.acc=e.target.value;photos()};
-load().then(photos);
+$("#bf").onclick=async()=>{await load();tree();photos()};$("#bc").onclick=folders;
+$("#acc").onchange=e=>{localStorage.acc=e.target.value;tree();photos()};
+load().then(()=>{tree();photos()});
 </script></body></html>
