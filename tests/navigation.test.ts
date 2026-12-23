@@ -11,3 +11,11 @@ test('navigation wiring uses one navigateTo function with stale request guards',
   assert.match(source, /window\.addEventListener\('popstate', \(\) =>/);
   assert.doesNotMatch(source, /button\.addEventListener\('click', \(\) => setView/);
 });
+
+test('media controls send type and order query parameters', async () => {
+  const source = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+  assert.match(source, /type: state\.mediaFilter/);
+  assert.match(source, /order: state\.mediaOrder/);
+  assert.match(source, /elements\.mediaFilter\.addEventListener\('change'/);
+  assert.match(source, /elements\.mediaOrder\.addEventListener\('change'/);
+});

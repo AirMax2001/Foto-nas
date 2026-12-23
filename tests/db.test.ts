@@ -128,6 +128,55 @@ test('directory listing excludes empty and non-media directories', async () => {
       thumbPath: null,
       error: null,
     });
+
+    test('media listing filters type and orders photo/video first', async () => {
+      const temp = await mkdtemp(join(tmpdir(), 'foto-nas-db-media-'));
+      const dbPath = join(temp, 'gallery.db');
+      let db: SqliteDatabase | null = null;
+      try {
+        db = await SqliteDatabase.create(dbPath);
+        const repository = new SqliteRepository(db);
+        const library = repository.createLibrary('test', ['/test']);
+        const items = [
+          { path: '/test/video.mp4', type: 'video' as const, mime: 'video/mp4', hash: 'video' },
+          { path: '/test/photo.jpg', type: 'photo' as const, mime: 'image/jpeg', hash: 'photo' },
+        ];
+        for (const item of items) {
+          repository.upsertMedia({
+            libraryId: library.id,
+            path: item.path,
+            type: item.type,
+            mime: item.mime,
+            size: 10,
+            mtimeMs: 1000,
+            hash: item.hash,
+            exifAt: null,
+            width: 10,
+            height: 10,
+            thumbPath: null,
+            error: null,
+          });
+        }
+
+        const photos = repository.listMedia(library.id, null, true, 0, 80, 'photo', 'date');
+        assert.deepEqual(photos.items.map((item) => item.path), ['/test/photo.jpg']);
+
+        const videosFirst = repository.listMedia(library.id, null, true, 0, 80, null, 'videos-first');
+        assert.deepEqual(videosFirst.items.map((item) => item.path), [
+          '/test/video.mp4',
+          '/test/photo.jpg',
+        ]);
+
+        const photosFirst = repository.listMedia(library.id, null, true, 0, 80, null, 'photos-first');
+        assert.deepEqual(photosFirst.items.map((item) => item.path), [
+          '/test/photo.jpg',
+          '/test/video.mp4',
+        ]);
+      } finally {
+        db?.close();
+        await rm(temp, { recursive: true, force: true });
+      }
+    });
     repository.upsertMedia({
       libraryId: otherLibrary.id,
       path: '/other/b.jpg',

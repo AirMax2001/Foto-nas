@@ -60,6 +60,8 @@ button { cursor: pointer; }
 .topbar h1 { margin: 0; font-size: 22px; }
 .topbar p { margin: 3px 0 0; color: var(--muted); font-size: 13px; }
 .top-actions { display: flex; align-items: center; gap: 12px; }
+.select-control { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+.compact-select { width: auto; min-width: 110px; padding: 7px 9px; }
 .check-control { color: var(--muted); font-size: 13px; }
 .content { flex: 1; min-height: 0; padding: 16px 22px 22px; overflow: hidden; }
 .error-banner {

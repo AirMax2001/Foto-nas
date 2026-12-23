@@ -242,7 +242,15 @@ export class SqliteRepository {
     return row ? toMediaItem(row) : null;
   }
 
-  listMedia(libraryId: number | null, folder: string | null, recursive: boolean, offset: number, limit: number): {
+  listMedia(
+    libraryId: number | null,
+    folder: string | null,
+    recursive: boolean,
+    offset: number,
+    limit: number,
+    mediaType: 'photo' | 'video' | null,
+    mediaOrder: 'date' | 'photos-first' | 'videos-first',
+  ): {
     items: MediaItem[];
     total: number;
   } {
@@ -251,6 +259,10 @@ export class SqliteRepository {
     if (libraryId !== null) {
       conditions.push('m.library_id = ?');
       params.push(libraryId);
+    }
+    if (mediaType !== null) {
+      conditions.push('m.type = ?');
+      params.push(mediaType);
     }
     if (folder !== null) {
       if (recursive) {
@@ -268,11 +280,16 @@ export class SqliteRepository {
     const countRow = this.db.connection.prepare(`
       SELECT COUNT(*) AS count FROM media m ${where}
     `).get(...params) as { count: number };
+    const orderBy = mediaOrder === 'photos-first'
+      ? "CASE WHEN m.type='photo' THEN 0 ELSE 1 END, m.sort_at DESC, m.path COLLATE NOCASE"
+      : mediaOrder === 'videos-first'
+        ? "CASE WHEN m.type='video' THEN 0 ELSE 1 END, m.sort_at DESC, m.path COLLATE NOCASE"
+        : 'm.sort_at DESC, m.path COLLATE NOCASE';
     const rows = this.db.connection.prepare(`
       SELECT m.*, l.name AS library_name
       FROM media m JOIN libraries l ON l.id = m.library_id
       ${where}
-      ORDER BY m.sort_at DESC, m.path COLLATE NOCASE
+      ORDER BY ${orderBy}
       LIMIT ? OFFSET ?
     `).all(...params, limit, offset) as MediaRow[];
     return { items: rows.map(toMediaItem), total: countRow.count };

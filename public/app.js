@@ -3,6 +3,8 @@ const state = {
   libraryId: 'all',
   folder: null,
   recursive: true,
+  mediaFilter: 'all',
+  mediaOrder: 'date',
   libraries: [],
   mediaItems: [],
   total: 0,
@@ -34,6 +36,8 @@ const elements = {
   pageSubtitle: document.querySelector('#page-subtitle'),
   recursiveControl: document.querySelector('#recursive-control'),
   recursiveToggle: document.querySelector('#recursive-toggle'),
+  mediaFilter: document.querySelector('#media-filter'),
+  mediaOrder: document.querySelector('#media-order'),
   content: document.querySelector('#content'),
   errorBanner: document.querySelector('#error-banner'),
   viewer: document.querySelector('#viewer'),
@@ -58,6 +62,12 @@ function readInitialState() {
   state.libraryId = params.get('library') || saved.libraryId || 'all';
   state.folder = params.get('folder') || saved.folder || null;
   state.recursive = params.get('recursive') !== 'false' && saved.recursive !== false;
+  state.mediaFilter = ['all', 'photo', 'video'].includes(params.get('type'))
+    ? params.get('type')
+    : ['all', 'photo', 'video'].includes(saved.mediaFilter) ? saved.mediaFilter : 'all';
+  state.mediaOrder = ['date', 'photos-first', 'videos-first'].includes(params.get('order'))
+    ? params.get('order')
+    : ['date', 'photos-first', 'videos-first'].includes(saved.mediaOrder) ? saved.mediaOrder : 'date';
   state.collapsedDates = new Set(Array.isArray(saved.collapsedDates) ? saved.collapsedDates : []);
   if (!['photos', 'folders', 'settings'].includes(state.view)) state.view = 'photos';
 }
@@ -68,11 +78,15 @@ function syncUrl(replace = false) {
   params.set('library', state.libraryId);
   if (state.folder) params.set('folder', state.folder);
   params.set('recursive', String(state.recursive));
+  params.set('type', state.mediaFilter);
+  params.set('order', state.mediaOrder);
   localStorage.setItem('foto-nas-state', JSON.stringify({
     view: state.view,
     libraryId: state.libraryId,
     folder: state.folder,
     recursive: state.recursive,
+    mediaFilter: state.mediaFilter,
+    mediaOrder: state.mediaOrder,
     collapsedDates: [...state.collapsedDates],
   }));
   const url = `${location.pathname}?${params.toString()}`;
@@ -118,6 +132,7 @@ async function loadLibraries(seq = state.navigationSeq) {
     }
     renderSidebar();
   } catch (error) {
+    if (seq !== state.navigationSeq) return;
     showError(error);
   }
 }
@@ -135,6 +150,8 @@ function renderSidebar() {
     elements.librarySelect.append(option);
   }
   elements.librarySelect.value = state.libraryId;
+  elements.mediaFilter.value = state.mediaFilter;
+  elements.mediaOrder.value = state.mediaOrder;
   document.querySelectorAll('.nav-item').forEach((button) => {
     button.classList.toggle('active', button.dataset.view === state.view);
   });
@@ -157,6 +174,8 @@ async function loadView(seq = state.navigationSeq) {
   renderSidebar();
   syncScanProgress(seq);
   elements.recursiveControl.classList.toggle('hidden', state.view !== 'folders');
+  elements.mediaFilter.closest('.select-control').classList.toggle('hidden', state.view === 'settings');
+  elements.mediaOrder.closest('.select-control').classList.toggle('hidden', state.view === 'settings');
   if (state.view === 'photos') {
     elements.pageTitle.textContent = 'Foto';
     elements.pageSubtitle.textContent = 'Foto e video della libreria attiva';
@@ -199,8 +218,10 @@ async function loadMore(seq = state.navigationSeq) {
   const params = new URLSearchParams({
     libraryId: state.libraryId,
     offset: String(state.offset),
-    limit: '80',
+    limit: '40',
     recursive: String(state.recursive),
+    type: state.mediaFilter,
+    order: state.mediaOrder,
   });
   if (state.view === 'folders' && state.folder) params.set('folder', state.folder);
   try {
@@ -211,6 +232,7 @@ async function loadMore(seq = state.navigationSeq) {
     state.offset += result.items.length;
     renderGrid();
   } catch (error) {
+    if (seq !== state.navigationSeq) return;
     showError(error);
   } finally {
     if (state.loadingMoreSeq === seq) {
@@ -394,6 +416,8 @@ function createMediaCard(item) {
   card.append(fallback);
   const image = document.createElement('img');
   image.loading = 'lazy';
+  image.decoding = 'async';
+  image.fetchPriority = 'low';
   image.alt = item.path;
   image.src = `/api/media/${item.id}/thumbnail`;
   image.addEventListener('error', () => image.remove());
@@ -808,6 +832,14 @@ elements.librarySelect.addEventListener('change', () => {
 });
 elements.recursiveToggle.addEventListener('change', () => {
   state.recursive = elements.recursiveToggle.checked;
+  navigateTo(state.view);
+});
+elements.mediaFilter.addEventListener('change', () => {
+  state.mediaFilter = elements.mediaFilter.value;
+  navigateTo(state.view);
+});
+elements.mediaOrder.addEventListener('change', () => {
+  state.mediaOrder = elements.mediaOrder.value;
   navigateTo(state.view);
 });
 document.querySelector('#refresh-button').addEventListener('click', () => navigateTo(state.view, { history: false }));

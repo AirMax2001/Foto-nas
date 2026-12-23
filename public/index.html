@@ -33,6 +33,22 @@
         <p id="page-subtitle"></p>
       </div>
       <div class="top-actions">
+        <label class="select-control">
+          Tipo
+          <select id="media-filter" class="select compact-select">
+            <option value="all">Tutti</option>
+            <option value="photo">Foto</option>
+            <option value="video">Video</option>
+          </select>
+        </label>
+        <label class="select-control">
+          Ordina
+          <select id="media-order" class="select compact-select">
+            <option value="date">Per data</option>
+            <option value="photos-first">Foto prima</option>
+            <option value="videos-first">Video prima</option>
+          </select>
+        </label>
         <label id="recursive-control" class="check-control hidden">
           <input id="recursive-toggle" type="checkbox" checked>
           Includi sottocartelle

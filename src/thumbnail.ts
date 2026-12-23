@@ -66,6 +66,8 @@ export class SharpThumbnailGenerator implements ThumbnailGenerator {
 
 }
 
+class NoVideoFrameError extends Error {}
+
 export class ThumbnailGenerationError extends Error {
   constructor(sourcePath: string, type: MediaType, cause: unknown) {
     const detail = cause instanceof Error ? cause.message : String(cause);
@@ -74,9 +76,22 @@ export class ThumbnailGenerationError extends Error {
 }
 
 async function extractVideoFrame(sourcePath: string): Promise<Buffer> {
+  try {
+    return await extractVideoFrameAt(sourcePath, 1);
+  } catch (error) {
+    if (error instanceof NoVideoFrameError) {
+      return extractVideoFrameAt(sourcePath, 0);
+    }
+    throw error;
+  }
+}
+
+async function extractVideoFrameAt(sourcePath: string, seekSeconds: number): Promise<Buffer> {
   return new Promise((resolvePromise, reject) => {
     const child = spawn('ffmpeg', [
-      '-ss', '1',
+      '-nostdin',
+      '-loglevel', 'error',
+      '-ss', String(seekSeconds),
       '-i', sourcePath,
       '-frames:v', '1',
       '-vf', 'scale=min(480,iw):-2',
@@ -97,9 +112,10 @@ async function extractVideoFrame(sourcePath: string): Promise<Buffer> {
         return;
       }
       if (chunks.length === 0) {
-        reject(new Error('ffmpeg produced no frame'));
+        reject(new NoVideoFrameError(`ffmpeg produced no frame at ${seekSeconds}s`));
         return;
       }
+
       resolvePromise(Buffer.concat(chunks));
     });
   });

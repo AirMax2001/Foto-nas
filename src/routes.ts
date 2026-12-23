@@ -129,6 +129,8 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDependencies): v
       recursive?: string;
       offset?: string;
       limit?: string;
+      type?: string;
+      order?: string;
     };
   }>('/api/media', async (request) => {
     const libraryId = request.query.libraryId && request.query.libraryId !== 'all'
@@ -141,9 +143,19 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDependencies): v
       ? deps.validator.normalizeInternalPath(request.query.folder)
       : null;
     const recursive = request.query.recursive !== 'false';
+    const mediaType = parseMediaType(request.query.type);
+    const mediaOrder = parseMediaOrder(request.query.order);
     const offset = parseNonNegative(request.query.offset ?? '0', 'offset');
     const limit = Math.min(parsePositive(request.query.limit ?? '80', 'limit'), 200);
-    return deps.repository.listMedia(libraryId, folder, recursive, offset, limit);
+    return deps.repository.listMedia(
+      libraryId,
+      folder,
+      recursive,
+      offset,
+      limit,
+      mediaType,
+      mediaOrder,
+    );
   });
 
   app.get<{ Params: { id: string } }>('/api/media/:id', async (request) => {
@@ -269,6 +281,18 @@ function parsePositive(value: string, name: string): number {
   const parsed = Number(value);
   if (!Number.isInteger(parsed) || parsed < 1) throw new BadRequestError(`Invalid ${name}`);
   return parsed;
+}
+
+function parseMediaType(value?: string): 'photo' | 'video' | null {
+  if (!value || value === 'all') return null;
+  if (value === 'photo' || value === 'video') return value;
+  throw new BadRequestError('Invalid media type');
+}
+
+function parseMediaOrder(value?: string): 'date' | 'photos-first' | 'videos-first' {
+  if (!value || value === 'date') return 'date';
+  if (value === 'photos-first' || value === 'videos-first') return value;
+  throw new BadRequestError('Invalid media order');
 }
 
 function streamVideo(

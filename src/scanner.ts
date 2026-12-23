@@ -7,12 +7,21 @@ import sharp from 'sharp';
 import type { AppConfig } from './config.js';
 import type { SqliteRepository } from './db.js';
 import { mediaTypeForPath, mimeForPath, type PathValidator } from './media.js';
-import type { ThumbnailGenerator } from './thumbnail.js';
 import type { MediaItem, MediaUpsert } from './types.js';
 
 export interface Scanner {
   scheduleScan(libraryId: number, delayMs: number): Promise<number>;
   scanLibrary(libraryId: number): Promise<void>;
+}
+
+export function calculateScanEta(
+  processed: number,
+  total: number,
+  elapsedMs: number,
+  ratePerSec: number,
+): number | null {
+  if (processed < 10 || elapsedMs < 3000 || ratePerSec <= 0) return null;
+  return Math.round((total - processed) / ratePerSec * 1000);
 }
 
 interface MediaTask {
@@ -27,7 +36,6 @@ export class IncrementalScanner implements Scanner {
   constructor(
     private readonly repository: SqliteRepository,
     private readonly validator: PathValidator,
-    private readonly thumbnails: ThumbnailGenerator,
     private readonly config: AppConfig,
   ) {}
 
@@ -116,10 +124,7 @@ export class IncrementalScanner implements Scanner {
         emaRatePerSec = emaRatePerSec === 0
           ? instantRatePerSec
           : emaRatePerSec * 0.7 + instantRatePerSec * 0.3;
-        const reliable = processed >= 10 && elapsedMs >= 3000 && emaRatePerSec > 0;
-        const etaMs = reliable
-          ? Math.round((found - processed) / emaRatePerSec * 1000)
-          : null;
+        const etaMs = calculateScanEta(processed, found, elapsedMs, emaRatePerSec);
         this.repository.updateScanProgress(
           runId,
           processed,
@@ -235,36 +240,12 @@ export class IncrementalScanner implements Scanner {
     const unchanged = existing !== null
       && existing.mtimeMs === info.mtimeMs
       && existing.size === info.size;
-    if (unchanged && existing.thumbPath && await this.thumbnails.exists(existing.id)) {
+    if (unchanged) {
       return { indexed: false, error: null };
     }
     const hash = unchanged ? existing.hash : await hashFile(fullPath);
     const exif = type === 'photo' ? await readExif(fullPath) : null;
     const dimensions = type === 'photo' ? await readDimensions(fullPath) : { width: null, height: null };
-    let thumbPath: string | null = existing?.thumbPath ?? null;
-    let error: string | null = null;
-    if (!thumbPath || !await this.thumbnails.exists(existing?.id ?? -1)) {
-      const provisional = existing ?? await this.repository.upsertMedia({
-        libraryId,
-        path: internalPath,
-        type,
-        mime: mimeForPath(internalPath),
-        size: info.size,
-        mtimeMs: info.mtimeMs,
-        hash,
-        exifAt: exif?.at ?? null,
-        width: dimensions.width,
-        height: dimensions.height,
-        thumbPath: null,
-        error: null,
-      });
-      try {
-        thumbPath = await this.thumbnails.generate(provisional.id, fullPath, type);
-      } catch (thumbnailError) {
-        error = thumbnailError instanceof Error ? thumbnailError.message : String(thumbnailError);
-        thumbPath = null;
-      }
-    }
     const upsert: MediaUpsert = {
       libraryId,
       path: internalPath,
@@ -276,11 +257,11 @@ export class IncrementalScanner implements Scanner {
       exifAt: exif?.at ?? existing?.exifAt ?? null,
       width: dimensions.width ?? existing?.width ?? null,
       height: dimensions.height ?? existing?.height ?? null,
-      thumbPath,
-      error,
+      thumbPath: null,
+      error: null,
     };
     this.repository.upsertMedia(upsert);
-    return { indexed: true, error };
+    return { indexed: true, error: null };
   }
 }
 

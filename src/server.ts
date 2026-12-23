@@ -18,7 +18,7 @@ export async function createServer() {
   const db = await SqliteDatabase.create(config.dbPath);
   const repository = new SqliteRepository(db);
   const thumbnails = new SharpThumbnailGenerator(config.cacheDir);
-  const scanner = new IncrementalScanner(repository, validator, thumbnails, config);
+  const scanner = new IncrementalScanner(repository, validator, config);
   const app = Fastify({ logger: true });
   const publicDir = resolve(dirname(fileURLToPath(import.meta.url)), '../public');
 

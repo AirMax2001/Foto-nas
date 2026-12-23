@@ -9,6 +9,7 @@ import { registerRoutes, type RouteDependencies } from '../src/routes.js';
 test('scan accepts empty JSON body and {}', async () => {
   const app = Fastify();
   let folderArgs: Array<number | string | boolean | null> = [];
+  let mediaArgs: Array<number | string | boolean | null> = [];
   const deps = {
     db: { ping() {} },
     repository: {
@@ -32,6 +33,10 @@ test('scan accepts empty JSON body and {}', async () => {
       getDirectories(...args: Array<number | string | boolean | null>) {
         folderArgs = args;
         return [];
+      },
+      listMedia(...args: Array<number | string | boolean | null>) {
+        mediaArgs = args;
+        return { items: [], total: 0 };
       },
     },
     scanner: {
@@ -85,6 +90,13 @@ test('scan accepts empty JSON body and {}', async () => {
     });
     assert.equal(folders.statusCode, 200);
     assert.deepEqual(folderArgs, [1, '/test', false]);
+
+    const media = await app.inject({
+      method: 'GET',
+      url: '/api/media?libraryId=1&type=video&order=photos-first&offset=0&limit=40',
+    });
+    assert.equal(media.statusCode, 200);
+    assert.deepEqual(mediaArgs, [1, null, true, 0, 40, 'video', 'photos-first']);
   } finally {
     await app.close();
   }
@@ -100,8 +112,8 @@ test('thumbnail endpoint generates on demand and sends ETag', async () => {
     libraryId: 1,
     libraryName: 'test',
     path: '/test/source.jpg',
-    type: 'photo',
-    mime: 'image/jpeg',
+    type: 'video',
+    mime: 'video/mp4',
     thumbPath: null,
   };
   const app = Fastify();
@@ -120,7 +132,8 @@ test('thumbnail endpoint generates on demand and sends ETag', async () => {
       async resolveInternalPath() { return sourcePath; },
     },
     thumbnails: {
-      async generate() {
+      async generate(_id: number, _source: string, type: string) {
+        assert.equal(type, 'video');
         await writeFile(cachePath, 'webp');
         return cachePath;
       },

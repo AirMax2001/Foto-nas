@@ -179,6 +179,7 @@ I path sono relativi alla `MEDIA_ROOT` interna. Nel compose `MEDIA_ROOT=/nas` e 
 - `GET /api/libraries/:id/scan/status` (percentuale, conteggi, elapsed, ETA)
 - `GET /api/folders`
 - `GET /api/media?libraryId=&folder=&recursive=&offset=&limit=`
+- `GET /api/media?type=all|photo|video&order=date|photos-first|videos-first`
 - `GET /api/media/:id`
 - `GET /api/media/:id/thumbnail`
 - `GET /api/media/:id/original` (Range per video)

@@ -6,8 +6,7 @@ import { join } from 'node:path';
 import type { AppConfig } from '../src/config.js';
 import type { SqliteRepository } from '../src/db.js';
 import { createRootPathValidator } from '../src/media.js';
-import { IncrementalScanner } from '../src/scanner.js';
-import type { ThumbnailGenerator } from '../src/thumbnail.js';
+import { calculateScanEta, IncrementalScanner } from '../src/scanner.js';
 
 test('scan publishes incremental processed, elapsed and reliable ETA', async () => {
   const temp = await mkdtemp(join(tmpdir(), 'foto-nas-scanner-'));
@@ -63,6 +62,7 @@ test('scan publishes incremental processed, elapsed and reliable ETA', async () 
     upsertDirectory() {},
     getMediaByPath() { return null; },
     upsertMedia(item: Record<string, unknown>) {
+      assert.equal(item.thumbPath, null);
       mediaId += 1;
       return {
         id: mediaId,
@@ -86,30 +86,26 @@ test('scan publishes incremental processed, elapsed and reliable ETA', async () 
     deleteStaleMedia() {},
     deleteStaleDirectories() {},
   } as unknown as SqliteRepository;
-  const thumbnails: ThumbnailGenerator = {
-    async generate() {
-      await new Promise((resolve) => setTimeout(resolve, 260));
-      return '/cache/thumb.webp';
-    },
-    async exists() { return false; },
-    getPath() { return '/cache/thumb.webp'; },
-    async delete() {},
-  };
   const validator = await createRootPathValidator(mediaRoot);
   const config = {
     maxScanDepth: 32,
   } as AppConfig;
-  const scanner = new IncrementalScanner(repository, validator, thumbnails, config);
+  const scanner = new IncrementalScanner(repository, validator, config);
 
   try {
     await scanner.scanLibrary(1);
     assert.equal(progressCalls.some((call) => call.phase === 'enumerating'), true);
     assert.equal(progressCalls.some((call) => call.phase === 'scanning' && call.processed > 0), true);
     assert.equal(progressCalls.some((call) => call.processed >= 10 && call.etaMs === null), true);
-    assert.equal(progressCalls.some((call) => call.processed === 12 && call.etaMs === 0), true);
     assert.equal(progressCalls.some((call) => call.elapsedMs > 0 && call.ratePerSec > 0), true);
     assert.equal(finishArgs?.[1], 'completed');
   } finally {
     await rm(temp, { recursive: true, force: true });
   }
+});
+
+test('ETA remains null until the smoothing threshold is met', () => {
+  assert.equal(calculateScanEta(9, 100, 4000, 2), null);
+  assert.equal(calculateScanEta(10, 100, 2999, 2), null);
+  assert.equal(calculateScanEta(10, 100, 3000, 2), 45000);
 });
