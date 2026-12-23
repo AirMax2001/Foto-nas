@@ -64,7 +64,7 @@ function readInitialState() {
   state.recursive = params.get('recursive') !== 'false' && saved.recursive !== false;
   state.mediaFilter = ['all', 'photo', 'video'].includes(params.get('type'))
     ? params.get('type')
-    : ['all', 'photo', 'video'].includes(saved.mediaFilter) ? saved.mediaFilter : 'all';
+    : 'all';
   state.mediaOrder = ['date', 'photos-first', 'videos-first'].includes(params.get('order'))
     ? params.get('order')
     : ['date', 'photos-first', 'videos-first'].includes(saved.mediaOrder) ? saved.mediaOrder : 'date';
@@ -164,8 +164,25 @@ async function navigateTo(view, opts = {}) {
   const seq = state.navigationSeq;
   state.view = view;
   if (opts.history !== false) syncUrl(opts.replace === true);
+  renderViewShell(view);
   renderSidebar();
   await loadView(seq);
+}
+
+function renderViewShell(view) {
+  elements.recursiveControl.classList.toggle('hidden', view !== 'folders');
+  elements.mediaFilter.closest('.select-control').classList.toggle('hidden', view === 'settings');
+  elements.mediaOrder.closest('.select-control').classList.toggle('hidden', view === 'settings');
+  if (view === 'photos') {
+    elements.pageTitle.textContent = 'Foto';
+    elements.pageSubtitle.textContent = 'Foto e video della libreria attiva';
+  } else if (view === 'folders') {
+    elements.pageTitle.textContent = 'Cartelle';
+    elements.pageSubtitle.textContent = 'Esplora le directory della libreria attiva';
+  } else {
+    elements.pageTitle.textContent = 'Impostazioni';
+    elements.pageSubtitle.textContent = 'Gestione librerie e scansioni';
+  }
 }
 
 async function loadView(seq = state.navigationSeq) {
@@ -173,20 +190,12 @@ async function loadView(seq = state.navigationSeq) {
   clearError();
   renderSidebar();
   syncScanProgress(seq);
-  elements.recursiveControl.classList.toggle('hidden', state.view !== 'folders');
-  elements.mediaFilter.closest('.select-control').classList.toggle('hidden', state.view === 'settings');
-  elements.mediaOrder.closest('.select-control').classList.toggle('hidden', state.view === 'settings');
+  renderViewShell(state.view);
   if (state.view === 'photos') {
-    elements.pageTitle.textContent = 'Foto';
-    elements.pageSubtitle.textContent = 'Foto e video della libreria attiva';
     await loadMedia(seq);
   } else if (state.view === 'folders') {
-    elements.pageTitle.textContent = 'Cartelle';
-    elements.pageSubtitle.textContent = 'Esplora le directory della libreria attiva';
     await loadFolders(seq);
   } else {
-    elements.pageTitle.textContent = 'Impostazioni';
-    elements.pageSubtitle.textContent = 'Gestione librerie e scansioni';
     await renderSettings(seq);
   }
 }
@@ -569,6 +578,7 @@ async function saveLibrary(event) {
     name: String(data.get('name')).trim(),
     paths: String(data.get('paths')).split(/\r?\n/).map((item) => item.trim()).filter(Boolean),
   };
+  const seq = state.navigationSeq;
   try {
     if (state.editingLibraryId) {
       await api(`/api/libraries/${state.editingLibraryId}`, { method: 'PUT', body: JSON.stringify(body) });
@@ -576,7 +586,7 @@ async function saveLibrary(event) {
       await api('/api/libraries', { method: 'POST', body: JSON.stringify(body) });
     }
     resetLibraryForm();
-    await renderSettings();
+    await renderSettings(seq);
   } catch (error) {
     showError(error);
   }
@@ -622,7 +632,7 @@ async function pollScanProgress() {
       state.scanPollTimer = setTimeout(pollScanProgress, 1000);
     } else {
       stopScanProgressPolling();
-      if (state.view === 'settings') await renderSettings();
+      if (state.view === 'settings') await renderSettings(state.navigationSeq);
     }
   } catch (error) {
     showError(error);

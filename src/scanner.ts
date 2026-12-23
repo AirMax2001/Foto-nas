@@ -43,6 +43,31 @@ export class IncrementalScanner implements Scanner {
     const library = this.repository.getLibrary(libraryId);
     if (!library) throw new Error(`Library ${libraryId} not found`);
     const existingTimer = this.timers.get(libraryId);
+    const latest = this.repository.getLatestScanRun(libraryId);
+    if (latest && (latest.status === 'scheduled' || latest.status === 'running')) {
+      const ageMs = Date.now() - Date.parse(latest.updatedAt);
+      if (latest.status === 'running' && ageMs < 5 * 60 * 1000) {
+        return latest.id;
+      }
+      if (latest.status === 'scheduled') {
+        if (existingTimer) return latest.id;
+        const timer = setTimeout(() => {
+          this.timers.delete(libraryId);
+          this.enqueue(libraryId, latest.id);
+        }, delayMs);
+        this.timers.set(libraryId, timer);
+        return latest.id;
+      }
+      this.repository.finishScanRun(
+        latest.id,
+        'failed',
+        latest.found,
+        latest.indexed,
+        'Scan job stopped unexpectedly',
+        ageMs,
+        latest.ratePerSec,
+      );
+    }
     if (existingTimer) clearTimeout(existingTimer);
     const run = this.repository.createScanRun(libraryId, 'scheduled');
     const timer = setTimeout(() => {

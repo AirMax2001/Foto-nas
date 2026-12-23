@@ -109,3 +109,41 @@ test('ETA remains null until the smoothing threshold is met', () => {
   assert.equal(calculateScanEta(10, 100, 2999, 2), null);
   assert.equal(calculateScanEta(10, 100, 3000, 2), 45000);
 });
+
+test('scheduleScan reuses an active running scan', async () => {
+  let createCalls = 0;
+  const repository = {
+    getLibrary() {
+      return { id: 1, name: 'test', paths: ['/test'] };
+    },
+    getLatestScanRun() {
+      return {
+        id: 7,
+        libraryId: 1,
+        status: 'running',
+        startedAt: new Date().toISOString(),
+        finishedAt: null,
+        error: null,
+        found: 20,
+        indexed: 10,
+        processed: 10,
+        total: 20,
+        percent: 50,
+        elapsedMs: 1000,
+        etaMs: null,
+        phase: 'scanning',
+        ratePerSec: 10,
+        updatedAt: new Date().toISOString(),
+      };
+    },
+    createScanRun() {
+      createCalls += 1;
+      throw new Error('A new run must not be created');
+    },
+  } as unknown as SqliteRepository;
+  const validator = await createRootPathValidator(tmpdir());
+  const scanner = new IncrementalScanner(repository, validator, {} as AppConfig);
+  const runId = await scanner.scheduleScan(1, 1500);
+  assert.equal(runId, 7);
+  assert.equal(createCalls, 0);
+});
