@@ -1,0 +1,209 @@
+import os, sqlite3, hashlib, subprocess, threading, time
+from datetime import datetime
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
+from pydantic import BaseModel
+from PIL import Image, ImageOps
+from pillow_heif import register_heif_opener
+register_heif_opener()
+
+MEDIA = os.path.realpath(os.getenv("MEDIA_ROOT", "/media"))
+DATA = os.getenv("DATA_DIR", "/data")
+IMG = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".heic", ".heif", ".tif", ".tiff"}
+VID = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".3gp", ".mts"}
+os.makedirs(f"{DATA}/cache", exist_ok=True)
+
+def db():
+    c = sqlite3.connect(f"{DATA}/foto.db", timeout=30)
+    c.row_factory = sqlite3.Row
+    c.execute("PRAGMA foreign_keys=ON")
+    return c
+
+with db() as c:
+    c.executescript("""
+    PRAGMA journal_mode=WAL;
+    CREATE TABLE IF NOT EXISTS account(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, path TEXT);
+    CREATE TABLE IF NOT EXISTS media(id INTEGER PRIMARY KEY AUTOINCREMENT,
+      account INTEGER REFERENCES account(id) ON DELETE CASCADE, path TEXT, video INT,
+      mtime INT, date TEXT, done INT DEFAULT 0, UNIQUE(account,path));
+    CREATE INDEX IF NOT EXISTS i_date ON media(account,date);
+    """)
+
+def inside(p):
+    p = os.path.realpath(p)
+    if p != MEDIA and not p.startswith(MEDIA + os.sep):
+        raise HTTPException(400, f"Il percorso deve stare dentro {MEDIA}")
+    return p
+
+def cached(row, kind):
+    key = hashlib.sha1(f"{row['path']}|{row['mtime']}".encode()).hexdigest()
+    return f"{DATA}/cache/{key}_{kind}.jpg"
+
+slots = threading.Semaphore(2)
+
+def render(row, kind):
+    out = cached(row, kind)
+    if os.path.exists(out):
+        return out
+    size = 240 if kind == "t" else 2048
+    tmp = f"{out}.{threading.get_ident()}.tmp"
+    with slots:
+        if row["video"]:
+            for at in ("1", "0"):
+                subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", at, "-i", row["path"],
+                    "-frames:v", "1", "-vf", "scale=320:-2", "-f", "image2", "-c:v", "mjpeg", tmp],
+                    timeout=60)
+                if os.path.exists(tmp):
+                    break
+        else:
+            with Image.open(row["path"]) as im:
+                im.draft("RGB", (size, size))
+                im = ImageOps.exif_transpose(im)
+                im.thumbnail((size, size))
+                im.convert("RGB").save(tmp, "JPEG", quality=65 if kind == "t" else 85)
+        os.replace(tmp, out)
+    return out
+
+def taken(row):
+    try:
+        if not row["video"]:
+            with Image.open(row["path"]) as im:
+                e = im.getexif()
+                v = e.get_ifd(0x8769).get(36867) or e.get(306)
+            return datetime.strptime(v[:19], "%Y:%m:%d %H:%M:%S").isoformat()
+        v = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format_tags=creation_time",
+            "-of", "csv=p=0", row["path"]], capture_output=True, text=True, timeout=30).stdout.strip()
+        return datetime.fromisoformat(v.replace("Z", "+00:00")).astimezone().replace(tzinfo=None).isoformat(timespec="seconds")
+    except Exception:
+        return row["date"]
+
+def scan(acc):
+    if not os.path.isdir(acc["path"]):
+        return
+    with db() as c:
+        old = {r["path"]: r["mtime"] for r in c.execute("SELECT path,mtime FROM media WHERE account=?", (acc["id"],))}
+    seen, new, errors = set(), [], []
+    for root, dirs, files in os.walk(acc["path"], onerror=errors.append):
+        dirs[:] = [d for d in dirs if not d.startswith((".", "@", "#"))]
+        for f in files:
+            ext = os.path.splitext(f)[1].lower()
+            if f.startswith(".") or ext not in IMG | VID:
+                continue
+            p = os.path.join(root, f)
+            try:
+                m = int(os.path.getmtime(p))
+            except OSError:
+                continue
+            seen.add(p)
+            if old.get(p) != m:
+                new.append((acc["id"], p, ext in VID, m, datetime.fromtimestamp(m).isoformat(timespec="seconds")))
+    with db() as c:
+        if not c.execute("SELECT 1 FROM account WHERE id=?", (acc["id"],)).fetchone():
+            return
+        c.executemany("""INSERT INTO media(account,path,video,mtime,date) VALUES(?,?,?,?,?)
+          ON CONFLICT(account,path) DO UPDATE SET mtime=excluded.mtime,date=excluded.date,done=0""", new)
+        if not errors:
+            c.executemany("DELETE FROM media WHERE account=? AND path=?", [(acc["id"], p) for p in old.keys() - seen])
+
+wake = threading.Event()
+
+def worker():
+    last = 0
+    while True:
+        try:
+            if wake.is_set() or time.time() - last > 3600:
+                wake.clear()
+                last = time.time()
+                with db() as c:
+                    accounts = c.execute("SELECT * FROM account").fetchall()
+                for a in accounts:
+                    scan(a)
+            with db() as c:
+                row = c.execute("SELECT * FROM media WHERE done=0 ORDER BY date DESC LIMIT 1").fetchone()
+            if not row:
+                wake.wait(60)
+                continue
+            try:
+                render(row, "t")
+            except Exception as e:
+                print("Miniatura fallita:", row["path"], e)
+            with db() as c:
+                c.execute("UPDATE media SET done=1,date=? WHERE id=?", (taken(row), row["id"]))
+        except Exception as e:
+            print("Indicizzazione:", e)
+            time.sleep(10)
+
+wake.set()
+threading.Thread(target=worker, daemon=True).start()
+app = FastAPI()
+
+class Account(BaseModel):
+    name: str
+    path: str
+
+@app.get("/api/accounts")
+def accounts():
+    with db() as c:
+        return [dict(r) for r in c.execute("""SELECT a.*, COUNT(m.id) total, COALESCE(SUM(m.done=0),0) pending
+          FROM account a LEFT JOIN media m ON m.account=a.id GROUP BY a.id ORDER BY a.name""")]
+
+@app.post("/api/accounts")
+def add(a: Account):
+    p = inside(a.path.strip())
+    if not a.name.strip() or not os.path.isdir(p):
+        raise HTTPException(400, "Serve un nome e una cartella esistente")
+    with db() as c:
+        i = c.execute("INSERT INTO account(name,path) VALUES(?,?)", (a.name.strip(), p)).lastrowid
+    wake.set()
+    return {"id": i}
+
+@app.delete("/api/accounts/{i}")
+def remove(i: int):
+    with db() as c:
+        c.execute("DELETE FROM account WHERE id=?", (i,))
+
+@app.post("/api/scan")
+def rescan():
+    wake.set()
+
+@app.get("/api/dirs")
+def dirs(path: str = MEDIA):
+    p = inside(path)
+    if not os.path.isdir(p):
+        return []
+    return sorted(e.path for e in os.scandir(p) if e.is_dir() and not e.name.startswith((".", "@", "#")))
+
+def where(account, kind):
+    q = "account=?" + {"foto": " AND video=0", "video": " AND video=1"}.get(kind, "")
+    return q, [account]
+
+@app.get("/api/days")
+def days(account: int, kind: str = "all"):
+    q, a = where(account, kind)
+    with db() as c:
+        return [list(r) for r in c.execute(f"SELECT substr(date,1,10) d, COUNT(*) FROM media WHERE {q} GROUP BY d ORDER BY d DESC", a)]
+
+@app.get("/api/items")
+def items(account: int, day: str, kind: str = "all"):
+    q, a = where(account, kind)
+    with db() as c:
+        return [list(r) for r in c.execute(f"SELECT id,video,mtime FROM media WHERE {q} AND date>=? AND date<? ORDER BY date DESC,id", a + [day, day + "U"])]
+
+@app.get("/m/{i}/{kind}")
+def media(i: int, kind: str):
+    with db() as c:
+        row = c.execute("SELECT * FROM media WHERE id=?", (i,)).fetchone()
+    if not row or kind not in ("t", "p", "o") or not os.path.isfile(row["path"]):
+        raise HTTPException(404)
+    inside(row["path"])
+    cache = {"Cache-Control": "private, max-age=2592000"}
+    if kind == "o":
+        return FileResponse(row["path"], filename=os.path.basename(row["path"]), content_disposition_type="inline")
+    try:
+        return FileResponse(render(row, kind), headers=cache)
+    except Exception:
+        raise HTTPException(404)
+
+@app.get("/")
+def home():
+    return FileResponse("static/index.html")

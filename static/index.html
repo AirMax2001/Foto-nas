@@ -1,0 +1,71 @@
+<!doctype html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Foto NAS</title><style>
+:root{--bg:#fff;--side:#e9eef0;--ink:#17262d;--acc:#0b6e75;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--bg:#12191d;--side:#1b252a;--ink:#e3ecef;--acc:#55c2c9}}
+*{box-sizing:border-box}body{margin:0;display:flex;height:100vh;background:var(--bg);color:var(--ink);font:15px system-ui,sans-serif}
+nav{width:210px;flex:none;background:var(--side);padding:16px;display:flex;flex-direction:column;gap:8px}
+button,select,input{font:inherit;color:inherit;background:var(--bg);border:1px solid #8886;border-radius:6px;padding:8px;cursor:pointer}
+.on{background:var(--acc);color:var(--bg)}main{flex:1;overflow:auto;padding:0 16px 40px}
+header{position:sticky;top:0;background:var(--bg);padding:12px 0;display:flex;gap:6px;z-index:1}
+h2{font-size:15px;margin:18px 0 8px}
+.grid{display:grid;grid-template-columns:repeat(var(--n),1fr);gap:3px}
+.grid button{padding:0;border:0;border-radius:2px;height:var(--s);background:var(--side);position:relative;overflow:hidden}
+.grid img{width:100%;height:100%;object-fit:cover}.v:after{content:"▶";position:absolute;left:6px;bottom:4px;color:#fff;text-shadow:0 0 4px #000}
+form{display:flex;flex-direction:column;gap:8px;max-width:460px}li{margin:8px 0}
+#box{position:fixed;inset:0;background:#000;display:none;z-index:2}
+#box>div,#box img,#box video{width:100%;height:100%;object-fit:contain}
+#box button{position:absolute;background:#0008;color:#fff;border:0;font-size:24px;width:48px;height:48px}
+@media(max-width:600px){body{flex-direction:column}nav{width:auto;flex-direction:row;padding:8px}nav>*{min-width:0;flex:1}}
+</style></head><body>
+<nav><select id="acc" aria-label="Account"></select><button id="bf" class="on">Foto</button><button id="bc">Cartelle</button></nav>
+<main id="main"></main>
+<div id="box"><div id="view"></div>
+<button id="x" style="top:12px;right:12px" aria-label="Chiudi">×</button>
+<button id="prev" style="left:12px;top:45%" aria-label="Precedente">‹</button>
+<button id="next" style="right:12px;top:45%" aria-label="Successiva">›</button></div>
+<script>
+const $=s=>document.querySelector(s),el=(t,p={})=>Object.assign(document.createElement(t),p);
+const api=async(u,o)=>{const r=await fetch(u,o),j=await r.json();if(!r.ok)throw Error(typeof j.detail=="string"?j.detail:"Richiesta non valida");return j};
+let accounts=[],kind="all",days=[],cache={},io,cur,run=0;
+async function load(){accounts=await api("/api/accounts");const s=$("#acc"),v=s.value||localStorage.acc;
+s.replaceChildren(...accounts.map(a=>new Option(a.name,a.id)));if(accounts.some(a=>a.id==v))s.value=v}
+const items=async d=>cache[d]||=await api(`/api/items?account=${$("#acc").value}&kind=${kind}&day=${d}`);
+async function photos(){const me=++run,m=$("#main");tab("#bf");io?.disconnect();cache={};
+if(!accounts.length)return folders();
+const found=await api(`/api/days?account=${$("#acc").value}&kind=${kind}`);if(me!=run)return;days=found;
+const h=el("header");for(const[k,t]of[["all","Mostra tutti"],["foto","Solo foto"],["video","Solo video"]])
+h.append(el("button",{textContent:t,className:k==kind?"on":"",onclick:()=>{kind=k;photos()}}));
+h.append(el("button",{textContent:"Aggiorna",onclick:async()=>{await load();photos()}}));m.replaceChildren(h);
+const a=accounts.find(a=>a.id==$("#acc").value);
+if(a.pending)m.append(el("p",{textContent:`Sto preparando le miniature: ne mancano ${a.pending}.`}));
+if(!days.length)m.append(el("p",{textContent:"Nessun file per ora. Se hai appena aggiunto la cartella, premi Aggiorna tra poco."}));
+const w=m.clientWidth-32,n=Math.max(3,Math.floor(w/110)),s=(w-(n-1)*3)/n;
+m.style.setProperty("--n",n);m.style.setProperty("--s",s+"px");
+io=new IntersectionObserver(es=>es.forEach(async e=>{const g=e.target;g.vis=e.isIntersecting;
+if(!g.vis)return g.replaceChildren();const list=await items(g.day);if(!g.vis||me!=run)return;
+g.replaceChildren(...list.map(([id,v,t],i)=>{const b=el("button",{className:v?"v":"",onclick:()=>open(g.idx,i)});
+b.append(el("img",{src:`/m/${id}/t?v=${t}`,loading:"lazy",decoding:"async",alt:""}));return b}))}),{root:m,rootMargin:"800px"});
+days.forEach(([d,c],idx)=>{const g=el("div",{className:"grid",day:d,idx});g.style.height=Math.ceil(c/n)*(s+3)-3+"px";
+m.append(el("h2",{textContent:new Date(d+"T12:00").toLocaleDateString("it-IT",{day:"numeric",month:"long",year:"numeric"})}),g);io.observe(g)})}
+async function open(d,i){const list=await items(days[d][0]);cur=[d,i];const[id,v,t]=list[i],src=k=>`/m/${id}/${k}?v=${t}`;
+const node=v?el("video",{src:src("o"),controls:true,autoplay:true,poster:src("t")}):el("img",{src:src("p"),alt:""});
+$("#view").replaceChildren(node);$("#box").style.display="block"}
+async function step(x){let[d,i]=cur;i+=x;if(i<0){if(!d)return;i=(await items(days[--d][0])).length-1}
+else if(i>=(await items(days[d][0])).length){if(d+1>=days.length)return;d++;i=0}open(d,i)}
+const close=()=>{$("#box").style.display="none";$("#view").replaceChildren()};
+$("#x").onclick=close;$("#prev").onclick=()=>step(-1);$("#next").onclick=()=>step(1);
+onkeydown=e=>{if($("#box").style.display!="block")return;if(e.key=="Escape")close();if(e.key=="ArrowLeft")step(-1);if(e.key=="ArrowRight")step(1)};
+let x0;$("#view").ontouchstart=e=>x0=e.touches[0].clientX;$("#view").ontouchend=e=>{const d=e.changedTouches[0].clientX-x0;if(Math.abs(d)>60)step(d<0?1:-1)};
+function tab(id){for(const b of["#bf","#bc"])$(b).className=b==id?"on":""}
+async function folders(){run++;io?.disconnect();tab("#bc");await load();const m=$("#main");
+m.innerHTML='<h2>Aggiungi una cartella</h2><form><input name="name" placeholder="Nome" required><input name="path" value="/media" list="dl" required><datalist id="dl"></datalist><button>Aggiungi cartella</button></form><ul></ul>';
+const f=m.querySelector("form"),suggest=async()=>{try{const l=await api("/api/dirs?path="+encodeURIComponent(f.path.value.replace(/\/$/,"")||"/media"));
+if(l.length)$("#dl").replaceChildren(...l.map(p=>new Option(p,p)))}catch{}};f.path.oninput=suggest;suggest();
+f.onsubmit=async e=>{e.preventDefault();try{const r=await api("/api/accounts",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name:f.name.value,path:f.path.value})});
+await load();$("#acc").value=localStorage.acc=r.id;folders()}catch(err){alert(err.message)}};
+for(const a of accounts){const li=el("li",{textContent:`${a.name}: ${a.path} (${a.total} file) `});
+li.append(el("button",{textContent:"Rimuovi",onclick:async()=>{if(confirm("Rimuovere dall'app? I file sul NAS restano.")){await fetch("/api/accounts/"+a.id,{method:"DELETE"});folders()}}}));m.querySelector("ul").append(li)}}
+$("#bf").onclick=async()=>{await load();photos()};$("#bc").onclick=folders;
+$("#acc").onchange=e=>{localStorage.acc=e.target.value;photos()};
+load().then(photos);
+</script></body></html>
