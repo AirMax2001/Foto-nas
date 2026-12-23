@@ -433,8 +433,8 @@ export class SqliteRepository {
   markScanRunRunning(id: number): void {
     const now = new Date().toISOString();
     this.db.connection.prepare(
-      'UPDATE scan_runs SET status=?, started_at=?, phase=?, updated_at=? WHERE id=?',
-    ).run('running', now, 'enumerating', now, id);
+      'UPDATE scan_runs SET status=?, phase=?, updated_at=? WHERE id=?',
+    ).run('running', 'enumerating', now, id);
   }
 
   updateScanProgress(

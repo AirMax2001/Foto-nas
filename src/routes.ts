@@ -167,7 +167,8 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDependencies): v
   app.get<{ Params: { id: string } }>('/api/media/:id/thumbnail', async (request, reply) => {
     const media = deps.repository.getMediaById(parseId(request.params.id));
     if (!media) throw new NotFoundError('Media not found');
-    let thumbPath = media.thumbPath;
+    const expectedPath = deps.thumbnails.getPath(media.id);
+    let thumbPath = media.thumbPath === expectedPath ? media.thumbPath : null;
     let info;
     try {
       info = thumbPath ? await stat(thumbPath) : null;

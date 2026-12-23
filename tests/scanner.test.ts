@@ -44,6 +44,26 @@ test('scan publishes incremental processed, elapsed and reliable ETA', async () 
     createScanRun() {
       return { id: 1 };
     },
+    getScanRun() {
+      return {
+        id: 1,
+        libraryId: 1,
+        status: 'running',
+        startedAt: new Date().toISOString(),
+        finishedAt: null,
+        error: null,
+        found: 0,
+        indexed: 0,
+        processed: 0,
+        total: 0,
+        percent: 0,
+        elapsedMs: 0,
+        etaMs: null,
+        phase: 'enumerating',
+        ratePerSec: 0,
+        updatedAt: new Date().toISOString(),
+      };
+    },
     markScanRunRunning() {},
     updateScanProgress(
       _id: number,
@@ -112,9 +132,10 @@ test('ETA remains null until the smoothing threshold is met', () => {
 
 test('scheduleScan reuses an active running scan', async () => {
   let createCalls = 0;
+  let scanRunReads = 0;
   const repository = {
     getLibrary() {
-      return { id: 1, name: 'test', paths: ['/test'] };
+      return { id: 1, name: 'test', paths: [] };
     },
     getLatestScanRun() {
       return {
@@ -140,10 +161,39 @@ test('scheduleScan reuses an active running scan', async () => {
       createCalls += 1;
       throw new Error('A new run must not be created');
     },
+    getScanRun() {
+      scanRunReads += 1;
+      return {
+        id: 7,
+        libraryId: 1,
+        status: 'running',
+        startedAt: new Date().toISOString(),
+        finishedAt: null,
+        error: null,
+        found: 20,
+        indexed: 10,
+        processed: 10,
+        total: 20,
+        percent: 50,
+        elapsedMs: 1000,
+        etaMs: null,
+        phase: 'scanning',
+        ratePerSec: 10,
+        updatedAt: new Date().toISOString(),
+      };
+    },
+    markScanRunRunning() {},
+    updateScanProgress() {},
+    finishScanRun() {},
+    upsertDirectory() {},
+    deleteStaleMedia() {},
+    deleteStaleDirectories() {},
   } as unknown as SqliteRepository;
   const validator = await createRootPathValidator(tmpdir());
   const scanner = new IncrementalScanner(repository, validator, {} as AppConfig);
   const runId = await scanner.scheduleScan(1, 1500);
+  await new Promise((resolve) => setTimeout(resolve, 10));
   assert.equal(runId, 7);
   assert.equal(createCalls, 0);
+  assert.equal(scanRunReads, 1);
 });

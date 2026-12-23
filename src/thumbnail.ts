@@ -12,9 +12,22 @@ export interface ThumbnailGenerator {
 }
 
 export class SharpThumbnailGenerator implements ThumbnailGenerator {
+  private generationQueue: Promise<void> = Promise.resolve();
+
   constructor(private readonly cacheDir: string) {}
 
   async generate(id: number, sourcePath: string, type: MediaType): Promise<string> {
+    const generation = this.generationQueue.then(() =>
+      this.generateInternal(id, sourcePath, type),
+    );
+    this.generationQueue = generation.then(
+      () => undefined,
+      () => undefined,
+    );
+    return generation;
+  }
+
+  private async generateInternal(id: number, sourcePath: string, type: MediaType): Promise<string> {
     await mkdir(this.cacheDir, { recursive: true });
     const finalPath = this.getPath(id);
     const tempPath = join(this.cacheDir, `.thumb-${id}-${process.pid}-${Date.now()}.tmp`);
@@ -22,15 +35,15 @@ export class SharpThumbnailGenerator implements ThumbnailGenerator {
       if (type === 'photo') {
         await sharp(sourcePath)
           .rotate()
-          .resize({ width: 480, height: 480, fit: 'inside', withoutEnlargement: true })
-          .webp({ quality: 72 })
+          .resize({ width: 240, height: 240, fit: 'inside', withoutEnlargement: true })
+          .webp({ quality: 48 })
           .toFile(tempPath);
       } else {
         const frame = await extractVideoFrame(sourcePath);
         await sharp(frame)
           .rotate()
-          .resize({ width: 480, height: 480, fit: 'inside', withoutEnlargement: true })
-          .webp({ quality: 72 })
+          .resize({ width: 240, height: 240, fit: 'inside', withoutEnlargement: true })
+          .webp({ quality: 48 })
           .toFile(tempPath);
       }
       await rename(tempPath, finalPath);
@@ -57,7 +70,7 @@ export class SharpThumbnailGenerator implements ThumbnailGenerator {
   }
 
   getPath(id: number): string {
-    return join(this.cacheDir, `${id}.webp`);
+    return join(this.cacheDir, `${id}-v2.webp`);
   }
 
   async delete(id: number): Promise<void> {

@@ -21,7 +21,8 @@ const state = {
   scanTickerTimer: null,
   activeScanLibraryId: null,
   scanRun: null,
-  scanStartedAt: null,
+  scanElapsedBaseMs: 0,
+  scanTickerStartedAt: null,
   loadingMore: false,
   loadingMoreSeq: null,
   navigationSeq: 0,
@@ -62,12 +63,8 @@ function readInitialState() {
   state.libraryId = params.get('library') || saved.libraryId || 'all';
   state.folder = params.get('folder') || saved.folder || null;
   state.recursive = params.get('recursive') !== 'false' && saved.recursive !== false;
-  state.mediaFilter = ['all', 'photo', 'video'].includes(params.get('type'))
-    ? params.get('type')
-    : 'all';
-  state.mediaOrder = ['date', 'photos-first', 'videos-first'].includes(params.get('order'))
-    ? params.get('order')
-    : ['date', 'photos-first', 'videos-first'].includes(saved.mediaOrder) ? saved.mediaOrder : 'date';
+  state.mediaFilter = 'all';
+  state.mediaOrder = 'date';
   state.collapsedDates = new Set(Array.isArray(saved.collapsedDates) ? saved.collapsedDates : []);
   if (!['photos', 'folders', 'settings'].includes(state.view)) state.view = 'photos';
 }
@@ -209,6 +206,7 @@ async function loadMedia(seq = state.navigationSeq) {
   if (seq !== state.navigationSeq) return;
   if (state.grid) {
     state.grid.resizeObserver.disconnect();
+    state.grid.thumbnailObserver.disconnect();
   }
   state.mediaItems = [];
   state.offset = 0;
@@ -289,6 +287,20 @@ class VirtualGrid {
     this.layout = [];
     this.resizeObserver = new ResizeObserver(() => this.rebuild());
     this.resizeObserver.observe(viewport);
+    this.thumbnailObserver = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        const image = entry.target.querySelector('img[data-thumbnail-src]');
+        if (image?.dataset.thumbnailSrc) {
+          image.src = image.dataset.thumbnailSrc;
+          image.removeAttribute('data-thumbnail-src');
+        }
+        this.thumbnailObserver.unobserve(entry.target);
+      }
+    }, {
+      root: viewport,
+      rootMargin: '80px',
+    });
     this.viewport.addEventListener('scroll', () => {
       requestAnimationFrame(() => this.renderVisible());
       if (this.viewport.scrollTop + this.viewport.clientHeight > this.viewport.scrollHeight - 500) {
@@ -362,6 +374,7 @@ class VirtualGrid {
   }
 
   renderVisible() {
+    this.thumbnailObserver.disconnect();
     const top = this.viewport.scrollTop - 300;
     const bottom = this.viewport.scrollTop + this.viewport.clientHeight + 300;
     const visible = this.layout.filter((entry) => entry.bottom >= top && entry.top <= bottom);
@@ -388,7 +401,7 @@ class VirtualGrid {
         header.addEventListener('click', () => this.toggleDate(entry.key));
         this.content.append(header);
       } else {
-        const card = createMediaCard(entry.item);
+        const card = createMediaCard(entry.item, this.thumbnailObserver);
         card.style.left = `${entry.left}px`;
         card.style.top = `${entry.top}px`;
         card.style.width = `${entry.width}px`;
@@ -414,7 +427,7 @@ function toggleDateGroup(key) {
   state.grid?.rebuild();
 }
 
-function createMediaCard(item) {
+function createMediaCard(item, thumbnailObserver) {
   const card = document.createElement('button');
   card.className = 'media-card';
   card.title = item.path;
@@ -428,9 +441,10 @@ function createMediaCard(item) {
   image.decoding = 'async';
   image.fetchPriority = 'low';
   image.alt = item.path;
-  image.src = `/api/media/${item.id}/thumbnail`;
+  image.dataset.thumbnailSrc = `/api/media/${item.id}/thumbnail`;
   image.addEventListener('error', () => image.remove());
   card.prepend(image);
+  thumbnailObserver.observe(card);
   if (item.type === 'video') {
     const badge = document.createElement('span');
     badge.className = 'video-badge';
@@ -671,7 +685,8 @@ async function syncScanProgress(seq = state.navigationSeq) {
 
 function updateScanProgress(run) {
   state.scanRun = run;
-  state.scanStartedAt = Date.parse(run.startedAt);
+  state.scanElapsedBaseMs = run.elapsedMs;
+  state.scanTickerStartedAt = Date.now();
   elements.scanProgress.classList.remove('hidden');
   if (run.status === 'scheduled' || run.status === 'running') {
     startScanProgressTicker();
@@ -689,8 +704,8 @@ function renderScanProgress() {
   elements.scanProgressPercent.textContent = `${run.percent}%`;
   elements.scanProgressBar.value = run.percent;
   const active = run.status === 'scheduled' || run.status === 'running';
-  const elapsedMs = active && Number.isFinite(state.scanStartedAt)
-    ? Math.max(0, Date.now() - state.scanStartedAt)
+  const elapsedMs = active && Number.isFinite(state.scanTickerStartedAt)
+    ? state.scanElapsedBaseMs + Math.max(0, Date.now() - state.scanTickerStartedAt)
     : run.elapsedMs;
   const count = run.phase === 'enumerating'
     ? `Enumerazione${run.total > 0 ? ` · ${run.total} file trovati` : ''}`
@@ -871,10 +886,12 @@ document.querySelector('#viewer-fullscreen').addEventListener('click', () => {
 document.addEventListener('keydown', handleViewerKey);
 window.addEventListener('popstate', () => {
   readInitialState();
+  syncUrl(true);
   navigateTo(state.view, { history: false });
 });
 
 readInitialState();
+syncUrl(true);
 if (localStorage.getItem('foto-nas-sidebar') === 'collapsed') document.body.classList.add('sidebar-collapsed');
 await loadLibraries();
 await navigateTo(state.view, { history: false });

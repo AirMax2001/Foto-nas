@@ -32,6 +32,7 @@ interface MediaTask {
 export class IncrementalScanner implements Scanner {
   private queue: Promise<void> = Promise.resolve();
   private readonly timers = new Map<number, NodeJS.Timeout>();
+  private readonly activeRuns = new Set<number>();
 
   constructor(
     private readonly repository: SqliteRepository,
@@ -45,12 +46,15 @@ export class IncrementalScanner implements Scanner {
     const existingTimer = this.timers.get(libraryId);
     const latest = this.repository.getLatestScanRun(libraryId);
     if (latest && (latest.status === 'scheduled' || latest.status === 'running')) {
-      const ageMs = Date.now() - Date.parse(latest.updatedAt);
-      if (latest.status === 'running' && ageMs < 5 * 60 * 1000) {
+      if (latest.status === 'running') {
+        if (!this.activeRuns.has(latest.id)) {
+          this.enqueue(libraryId, latest.id);
+        }
         return latest.id;
       }
       if (latest.status === 'scheduled') {
         if (existingTimer) return latest.id;
+        if (this.activeRuns.has(latest.id)) return latest.id;
         const timer = setTimeout(() => {
           this.timers.delete(libraryId);
           this.enqueue(libraryId, latest.id);
@@ -58,15 +62,6 @@ export class IncrementalScanner implements Scanner {
         this.timers.set(libraryId, timer);
         return latest.id;
       }
-      this.repository.finishScanRun(
-        latest.id,
-        'failed',
-        latest.found,
-        latest.indexed,
-        'Scan job stopped unexpectedly',
-        ageMs,
-        latest.ratePerSec,
-      );
     }
     if (existingTimer) clearTimeout(existingTimer);
     const run = this.repository.createScanRun(libraryId, 'scheduled');
@@ -86,14 +81,24 @@ export class IncrementalScanner implements Scanner {
   }
 
   private enqueue(libraryId: number, runId: number): Promise<void> {
-    const execution = this.queue.then(() => this.run(libraryId, runId));
+    if (this.activeRuns.has(runId)) return Promise.resolve();
+    this.activeRuns.add(runId);
+    const execution = this.queue
+      .then(() => this.run(libraryId, runId))
+      .finally(() => this.activeRuns.delete(runId));
     this.queue = execution.catch(() => undefined);
     return execution;
   }
 
   private async run(libraryId: number, runId: number): Promise<void> {
+    const scanRun = this.repository.getScanRun(runId);
+    if (!scanRun) {
+      throw new Error(`Scan run ${runId} not found`);
+    }
     this.repository.markScanRunRunning(runId);
-    const startedAt = Date.now();
+    const startedAt = Date.now() - scanRun.elapsedMs;
+    let resumeProcessed = scanRun.processed;
+    let indexed = scanRun.indexed;
     const library = this.repository.getLibrary(libraryId);
     if (!library) {
       this.repository.finishScanRun(runId, 'failed', 0, 0, 'Library no longer exists', 0, 0);
@@ -103,10 +108,11 @@ export class IncrementalScanner implements Scanner {
     const seenDirectories = new Set<string>();
     const errors: string[] = [];
     const tasks: MediaTask[] = [];
-    let indexed = 0;
     let emaRatePerSec = 0;
     try {
-      this.repository.updateScanProgress(runId, 0, 0, 0, null, 'enumerating', 0);
+      if (resumeProcessed === 0) {
+        this.repository.updateScanProgress(runId, 0, 0, 0, null, 'enumerating', 0);
+      }
       for (const configuredPath of library.paths) {
         const validated = await this.validator.validateLibraryPath(configuredPath);
         seenDirectories.add(validated);
@@ -124,16 +130,17 @@ export class IncrementalScanner implements Scanner {
         );
       }
       const found = tasks.length;
+      resumeProcessed = Math.min(resumeProcessed, found);
       this.repository.updateScanProgress(
         runId,
-        0,
+        resumeProcessed,
         found,
         Date.now() - startedAt,
-        null,
+        scanRun.etaMs,
         'scanning',
-        0,
+        scanRun.ratePerSec,
       );
-      for (let index = 0; index < tasks.length; index += 1) {
+      for (let index = resumeProcessed; index < tasks.length; index += 1) {
         const task = tasks[index];
         if (!task) continue;
         try {

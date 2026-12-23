@@ -138,6 +138,7 @@ test('thumbnail endpoint generates on demand and sends ETag', async () => {
         return cachePath;
       },
       async exists() { return true; },
+      getPath() { return cachePath; },
     },
     config: {},
   } as unknown as RouteDependencies;

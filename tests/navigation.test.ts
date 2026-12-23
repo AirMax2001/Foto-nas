@@ -11,7 +11,8 @@ test('navigation wiring uses one navigateTo function with stale request guards',
   assert.match(source, /button\.addEventListener\('click', \(\) => navigateTo\(button\.dataset\.view\)\)/);
   assert.match(source, /window\.addEventListener\('popstate', \(\) =>/);
   assert.doesNotMatch(source, /button\.addEventListener\('click', \(\) => setView/);
-  assert.match(source, /state\.mediaFilter = \['all', 'photo', 'video'\]\.includes\(params\.get\('type'\)\)[\s\S]*\? params\.get\('type'\)[\s\S]*: 'all'/);
+  assert.match(source, /state\.mediaFilter = 'all'/);
+  assert.match(source, /state\.mediaOrder = 'date'/);
 });
 
 test('media controls send type and order query parameters', async () => {
