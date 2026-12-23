@@ -1,5 +1,5 @@
 # Foto-nas
-Galleria leggera per foto e video, in sola lettura.
+Galleria leggera per foto e video, che può spostare file nel cestino.
 
 ## Portainer
 Stacks > Add stack > Repository: URL del repo, compose `docker-compose.yml`.
@@ -14,3 +14,6 @@ Non ha password: usala solo in rete locale o tramite VPN.
 - Fatto: FastAPI + SQLite, miniature 240px in background, anteprime 2048px su richiesta, griglia che carica solo i giorni visibili.
 - File: `app.py`, `static/index.html`, `Dockerfile`, `docker-compose.yml`.
 - Da provare sul NAS. Non incluso: login, conversione video.
+- Aggiunto: barra di avanzamento; più cartelle sotto lo stesso nome (aggiungi di nuovo con lo stesso nome).
+- Il NAS usa il Web editor di Portainer (senza git), porta 8085, foto in /volume1/home/Massi/MyPhoto (da confermare).
+- Aggiunto: tasto Elimina, sposta in #cestino (volume senza :ro).

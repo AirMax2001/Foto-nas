@@ -77,32 +77,42 @@ def taken(row):
     except Exception:
         return row["date"]
 
+state = {"reading": None, "found": 0, "errors": {}}
+
+def save(acc, new):
+    with db() as c:
+        if c.execute("SELECT 1 FROM account WHERE id=?", (acc["id"],)).fetchone():
+            c.executemany("""INSERT INTO media(account,path,video,mtime,date) VALUES(?,?,?,?,?)
+              ON CONFLICT(account,path) DO UPDATE SET mtime=excluded.mtime,date=excluded.date,done=0""", new)
+    new.clear()
+
 def scan(acc):
-    if not os.path.isdir(acc["path"]):
-        return
     with db() as c:
         old = {r["path"]: r["mtime"] for r in c.execute("SELECT path,mtime FROM media WHERE account=?", (acc["id"],))}
     seen, new, errors = set(), [], []
-    for root, dirs, files in os.walk(acc["path"], onerror=errors.append):
-        dirs[:] = [d for d in dirs if not d.startswith((".", "@", "#"))]
-        for f in files:
-            ext = os.path.splitext(f)[1].lower()
-            if f.startswith(".") or ext not in IMG | VID:
-                continue
-            p = os.path.join(root, f)
-            try:
-                m = int(os.path.getmtime(p))
-            except OSError:
-                continue
-            seen.add(p)
-            if old.get(p) != m:
-                new.append((acc["id"], p, ext in VID, m, datetime.fromtimestamp(m).isoformat(timespec="seconds")))
-    with db() as c:
-        if not c.execute("SELECT 1 FROM account WHERE id=?", (acc["id"],)).fetchone():
-            return
-        c.executemany("""INSERT INTO media(account,path,video,mtime,date) VALUES(?,?,?,?,?)
-          ON CONFLICT(account,path) DO UPDATE SET mtime=excluded.mtime,date=excluded.date,done=0""", new)
-        if not errors:
+    state.update(reading=acc["name"], found=0)
+    for base in acc["path"].split("\n"):
+        for root, dirs, files in os.walk(base, onerror=errors.append):
+            dirs[:] = [d for d in dirs if not d.startswith((".", "@", "#"))]
+            for f in files:
+                ext = os.path.splitext(f)[1].lower()
+                if f.startswith(".") or ext not in IMG | VID:
+                    continue
+                p = os.path.join(root, f)
+                try:
+                    m = int(os.path.getmtime(p))
+                except OSError:
+                    continue
+                seen.add(p)
+                state["found"] = len(seen)
+                if old.get(p) != m:
+                    new.append((acc["id"], p, ext in VID, m, datetime.fromtimestamp(m).isoformat(timespec="seconds")))
+                if len(new) >= 200:
+                    save(acc, new)
+    save(acc, new)
+    state["errors"][acc["id"]] = str(errors[0]) if errors else None
+    if not errors:
+        with db() as c:
             c.executemany("DELETE FROM media WHERE account=? AND path=?", [(acc["id"], p) for p in old.keys() - seen])
 
 wake = threading.Event()
@@ -118,6 +128,7 @@ def worker():
                     accounts = c.execute("SELECT * FROM account").fetchall()
                 for a in accounts:
                     scan(a)
+                state["reading"] = None
             with db() as c:
                 row = c.execute("SELECT * FROM media WHERE done=0 ORDER BY date DESC LIMIT 1").fetchone()
             if not row:
@@ -149,18 +160,61 @@ def accounts():
 
 @app.post("/api/accounts")
 def add(a: Account):
-    p = inside(a.path.strip())
-    if not a.name.strip() or not os.path.isdir(p):
+    p, name = inside(a.path.strip()), a.name.strip()
+    if not name or not os.path.isdir(p):
         raise HTTPException(400, "Serve un nome e una cartella esistente")
     with db() as c:
-        i = c.execute("INSERT INTO account(name,path) VALUES(?,?)", (a.name.strip(), p)).lastrowid
+        rows = c.execute("SELECT * FROM account").fetchall()
+        r = next((r for r in rows if r["name"].lower() == name.lower()), None)
+        if r:
+            i = r["id"]
+            paths = r["path"].split("\n")
+            if p not in paths:
+                c.execute("UPDATE account SET path=? WHERE id=?", ("\n".join(paths + [p]), i))
+        else:
+            i = c.execute("INSERT INTO account(name,path) VALUES(?,?)", (name, p)).lastrowid
     wake.set()
     return {"id": i}
 
 @app.delete("/api/accounts/{i}")
-def remove(i: int):
+def remove(i: int, path: str):
     with db() as c:
-        c.execute("DELETE FROM account WHERE id=?", (i,))
+        r = c.execute("SELECT path FROM account WHERE id=?", (i,)).fetchone()
+        if not r:
+            return
+        left = [p for p in r["path"].split("\n") if p != path]
+        if not left:
+            c.execute("DELETE FROM account WHERE id=?", (i,))
+        else:
+            c.execute("UPDATE account SET path=? WHERE id=?", ("\n".join(left), i))
+            for m in c.execute("SELECT id,path FROM media WHERE account=?", (i,)).fetchall():
+                if not any(m["path"].startswith(p.rstrip("/") + "/") for p in left):
+                    c.execute("DELETE FROM media WHERE id=?", (m["id"],))
+    wake.set()
+
+@app.delete("/api/media/{i}")
+def trash(i: int):
+    with db() as c:
+        row = c.execute("SELECT path FROM media WHERE id=?", (i,)).fetchone()
+        if not row:
+            raise HTTPException(404, "File non trovato")
+        src = inside(row["path"])
+        dst = os.path.join(MEDIA, "#cestino", os.path.relpath(src, MEDIA))
+        if os.path.exists(dst):
+            base, ext = os.path.splitext(dst)
+            dst = f"{base}_{time.time_ns()}{ext}"
+        try:
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            os.rename(src, dst)
+        except OSError as e:
+            raise HTTPException(400, f"Non riesco a eliminare: {e.strerror}")
+        c.execute("DELETE FROM media WHERE path=?", (row["path"],))
+
+@app.get("/api/status")
+def status():
+    with db() as c:
+        total, pending = c.execute("SELECT COUNT(*), COALESCE(SUM(done=0),0) FROM media").fetchone()
+    return {**state, "total": total, "pending": pending, "queued": wake.is_set()}
 
 @app.post("/api/scan")
 def rescan():
